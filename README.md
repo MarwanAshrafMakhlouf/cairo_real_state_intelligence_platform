@@ -207,9 +207,9 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
 - [x] Exploratory market analysis
 - [x] Interactive Streamlit dashboard (Overview and Explorer)
 - [x] Deployment on Streamlit Cloud
+- [x] Feature engineering
 
 ### In Progress
-- [ ] Feature engineering
 - [ ] Price models, one per segment, with SHAP explanations
 - [ ] Overprice detector
 - [ ] Price Estimator page
@@ -247,6 +247,7 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
 - **[scraper.md](docs/scraper.md)** - How listing pages are scraped
 - **[data_cleaning.md](docs/data_cleaning.md)** - Cleaning decisions, imputation methodology, and findings
 - **[EDA.md](docs/EDA.md)** - Exploratory analysis and market insights
+- **[feature_engineering.md](docs/feature_engineering.md)** - Modeling tables, grouped train/test split and title features
 
 ---
 
