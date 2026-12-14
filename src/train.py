@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import sys
@@ -18,6 +19,25 @@ from src.evaluation import cross_validate, evaluate, load_segment, predict_basel
 from src.utils import get_logger
 
 logger = get_logger("train")
+
+
+def exclude_columns(config: dict, segment: str) -> dict:
+    """
+    Remove the columns listed for this segment in models.excluded_columns from the model's
+    column lists. Floor level, for example, is "independent unit" for every villa.
+
+    Args:
+        config (dict): The configuration dictionary loaded from config.yaml
+        segment (str): The segment name
+    Returns:
+        dict: A copy of the configuration with the columns removed
+    """
+    config = copy.deepcopy(config)
+    excluded = config["models"].get("excluded_columns", {}).get(segment, [])
+    for key in ["numeric_columns", "flag_columns", "category_columns", "target_encoded_columns"]:
+        config["models"][key] = [column for column in config["models"][key] if column not in excluded]
+    logger.info(f"{segment}: excluded columns {excluded}")
+    return config
 
 
 def prepare_features(df: pd.DataFrame, config: dict) -> pd.DataFrame:
@@ -227,6 +247,7 @@ def main(segment: str):
         logger.error(f"Failed to load config.yaml: {e}")
         raise
 
+    config = exclude_columns(config, segment)
     df = load_segment(config, segment)
 
     params = tune_candidates(df, segment, config)
