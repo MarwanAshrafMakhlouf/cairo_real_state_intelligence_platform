@@ -19,16 +19,16 @@ import pandas as pd
 import time 
 import yaml
 
-# Intialize the logger
+# Initialize the logger
 logger = get_logger("Scraper")
 
-# Intialized the global variables
+# Initialized the global variables
 
 """ This file contains the code for scraping the data from the website, 
-This will be created by the smartScrapper class"""
+This will be created by the SmartScraper class"""
 
 class SmartScraper:
-    """A smar scrapper class does the following: 
+    """A smart scraper class does the following: 
     1. Try to scrape the using requests with realistic headers and cookies
     2. If it detects a challenge, it falls back to Selenium to get the page source
     3. It saves the cookies from Selenium to use in future requests
@@ -64,7 +64,7 @@ class SmartScraper:
     def format_url(self, slug):
         if '.com' in slug:
             return slug
-        return self.config['data_source']['realstate_website']['base_url'] + slug
+        return self.config['data_source']['real_estate_website']['base_url'] + slug
         
     def get_realistic_headers(self, referer=None):
         """Generate complete, realistic browser headers"""
@@ -189,11 +189,11 @@ class SmartScraper:
         if self.driver:
             self.driver.quit()
 
-# A function to create instance of smart scrapper and return one soup page 
-def get_page_data(slug, scrapper ,config, max_retries = 5):
+# A function to create instance of smart scraper and return one soup page 
+def get_page_data(slug, scraper ,config, max_retries = 5):
     """"
-    This function is responsible for getting the page data for a single page using the smart scrapper class
-    it's job to intiate the class and handle the retries in case of failure and also handle the logging of the process
+    This function is responsible for getting the page data for a single page using the smart scraper class
+    it's job to initiate the class and handle the retries in case of failure and also handle the logging of the process
     Args:
         slug (str): The slug of the page to scrape
         config (dict): The configuration dictionary loaded from config.yaml
@@ -206,16 +206,16 @@ def get_page_data(slug, scrapper ,config, max_retries = 5):
     while True:
         try:
             
-            page_soup = scrapper.scrape_single_page(slug)
-            scrapper.logger.info(f"Data extracted for {slug}")
+            page_soup = scraper.scrape_single_page(slug)
+            scraper.logger.info(f"Data extracted for {slug}")
             return page_soup
         except Exception as e:
-            scrapper.logger.warning(f"Error scraping page {slug}: {e}")
+            scraper.logger.warning(f"Error scraping page {slug}: {e}")
             attempts += 1
             if attempts >= max_retries: 
-                scrapper.logger.error(f"Failed to scrape {slug} after {max_retries} attempts: {e}")
+                scraper.logger.error(f"Failed to scrape {slug} after {max_retries} attempts: {e}")
                 return None
-            scrapper.logger.info(f"Retrying {slug} (attempt {attempts}/{max_retries})...")
+            scraper.logger.info(f"Retrying {slug} (attempt {attempts}/{max_retries})...")
             time.sleep(5)  # Wait before retrying
 
             
@@ -235,17 +235,17 @@ def load_checkpoint(config):
         with open(config['data_source']['file_paths']['CHECKPOINT_FILE'], 'r') as f:
             return json.load(f)['last_index']
     return 0
-# A function to create instance of smart scrapper and return multiple soup pages
+# A function to create instance of smart scraper and return multiple soup pages
 def get_multiple_pages(slugs, config):
     
-    scrapper = SmartScraper(config)
+    scraper = SmartScraper(config)
     try:
-        pages_soup = scrapper.scrape_multiple_pages(slugs)
+        pages_soup = scraper.scrape_multiple_pages(slugs)
     finally:
-        scrapper.close()
-        scrapper.logger.info(f"Data extracted for {len(slugs)} pages")
+        scraper.close()
+        scraper.logger.info(f"Data extracted for {len(slugs)} pages")
     return pages_soup
-# After some extractions I figured some properties are removed from the website. This case must be hanlded
+# After some extractions I figured some properties are removed from the website. This case must be handled
 def property_not_available(soup, config):
     """
     Check if the property is sold or unavailable by looking for specific indicators in the page source
@@ -256,7 +256,7 @@ def property_not_available(soup, config):
             bool: True if the property is sold or unavailable, False otherwise
     """
     try:
-        sold_indicator = soup.select_one(config['data_source']['realstate_website']['selectors']['is_sold'])
+        sold_indicator = soup.select_one(config['data_source']['real_estate_website']['selectors']['is_sold'])
         if sold_indicator:
              return True
         else:
@@ -268,7 +268,7 @@ def property_not_available(soup, config):
 
 def get_description(soup, config):
     try:
-        description = soup.select_one(config['data_source']['realstate_website']['selectors']['description'])
+        description = soup.select_one(config['data_source']['real_estate_website']['selectors']['description'])
         spans = description.find_all('span') 
         if spans:
             logger.info("Description extracted successfully")
@@ -311,7 +311,7 @@ def standardize_date(date):
         logger.error(f"Date parsing error: {e} for date string: {date}")
         return None
 
-# Estracting the basic information
+# Extracting the basic information
 def extract_basic_info(soup,page_data, config):
     """Extract the basic information of the listing such as price, creation date, and seller name
         Args:
@@ -323,13 +323,13 @@ def extract_basic_info(soup,page_data, config):
     """
     try:
        
-        # page_title = soup.select_one(config['data_source']['realstate_website']['selectors']['title']).text.strip()
+        # page_title = soup.select_one(config['data_source']['real_estate_website']['selectors']['title']).text.strip()
         # page_data['title'] = page_title
-        page_data['price'] = soup.select_one(config['data_source']['realstate_website']['selectors']['price']).text.strip()
-        page_data['listing_date'] = standardize_date(soup.select_one(config['data_source']['realstate_website']['selectors']['creation_date']).text.strip())
-        seller_name = soup.select_one(config['data_source']['realstate_website']['selectors']['seller_name'])
+        page_data['price'] = soup.select_one(config['data_source']['real_estate_website']['selectors']['price']).text.strip()
+        page_data['listing_date'] = standardize_date(soup.select_one(config['data_source']['real_estate_website']['selectors']['creation_date']).text.strip())
+        seller_name = soup.select_one(config['data_source']['real_estate_website']['selectors']['seller_name'])
         if not seller_name:
-            page_data['seller_name'] = soup.select_one(config['data_source']['realstate_website']['selectors']['already_sold']).text.strip()
+            page_data['seller_name'] = soup.select_one(config['data_source']['real_estate_website']['selectors']['already_sold']).text.strip()
         else:
             page_data['seller_name'] = seller_name.text.strip()
         logger.info("Basic info extracted successfully")
@@ -341,19 +341,19 @@ def extract_basic_info(soup,page_data, config):
 def highlights_extractor(config, page_data, soup):
     """
         Extract the highlights of the listing such as number of bedrooms, bathrooms, area, and property subtype:
-        each property have a different highlights section.It's expected in the scraped data to have some of highlits fields as nulls.
+        each property have a different highlights section.It's expected in the scraped data to have some of highlights fields as nulls.
         Args:
             config (dict): The configuration dictionary loaded from config.yaml
             page_data (dict): The dictionary to store the extracted data
             soup (BeautifulSoup): The BeautifulSoup object of the page
         Returns:
             dict: The updated page_data dictionary with the extracted highlights information
-            empty if error happend 
+            empty if error happened 
     """
     try:
     #   outer items contains 
-        highlights_container = soup.select_one(config['data_source']['realstate_website']['selectors']['highlights_container'])
-        outer_items = highlights_container.select(config['data_source']['realstate_website']['selectors']['higlight_items'])
+        highlights_container = soup.select_one(config['data_source']['real_estate_website']['selectors']['highlights_container'])
+        outer_items = highlights_container.select(config['data_source']['real_estate_website']['selectors']['highlight_items'])
 
         for item in outer_items:
             spans = item.find_all('span')
@@ -379,13 +379,13 @@ def details_extractor(config, page_data, soup):
             soup (BeautifulSoup): The BeautifulSoup object of the page
         Returns:
             dict: The updated page_data dictionary with the extracted highlights information 
-            empty if error happend 
+            empty if error happened 
     """
     try:
         # Here I extract the other details of the listing such level, payment method, ..etc
-        details_container = soup.select_one(config['data_source']['realstate_website']['selectors']['details_container'])
+        details_container = soup.select_one(config['data_source']['real_estate_website']['selectors']['details_container'])
         # print(details_container.prettify())
-        details_items = details_container.select(config['data_source']['realstate_website']['selectors']['details_items'])
+        details_items = details_container.select(config['data_source']['real_estate_website']['selectors']['details_items'])
         spans = details_items[0].find_all('span')
         for i in range(0, len(spans),2):
             key = spans[i].text.strip().lower()
@@ -400,19 +400,19 @@ def details_extractor(config, page_data, soup):
 def additional_features_extractor(config,page_data, soup):
     """
     It extract the additional features of the listing such as if it has a garage, pool,
-    the way it's exctracted it's different from the highlights and details as they are not key value 
+    the way it's extracted it's different from the highlights and details as they are not key value 
     If they listed then this property have them Put True if not listed put False
     Args:
             config (dict): The configuration dictionary loaded from config.yaml
             page_data (dict): The dictionary to store the extracted data
             soup (BeautifulSoup): The BeautifulSoup object of the page
         Returns:
-            dict: The updated page_data dictionary with the extracted highlights information empty if error happend 
+            dict: The updated page_data dictionary with the extracted highlights information empty if error happened 
     """
     try:
         # Here I extract the features of the listing
-        features_container = soup.select_one(config['data_source']['realstate_website']['selectors']['features_container'])
-        features_items = features_container.select(config['data_source']['realstate_website']['selectors']['features_items'])
+        features_container = soup.select_one(config['data_source']['real_estate_website']['selectors']['features_container'])
+        features_items = features_container.select(config['data_source']['real_estate_website']['selectors']['features_items'])
         for item in features_items:
             spans = item.find_all('span')
             for span in spans:
@@ -421,7 +421,7 @@ def additional_features_extractor(config,page_data, soup):
                     continue
                 
                 page_data[key] = True
-        features = config['data_source']['realstate_website']['features_list']
+        features = config['data_source']['real_estate_website']['features_list']
         for feature in features:
             if page_data[feature] is None:
                 page_data[feature] = False
@@ -464,7 +464,7 @@ def main(scrape_all = True):
         # first thing we need to read the config file
     with open('config.yaml', 'r') as f:
         config = yaml.safe_load(f)
-    fields = config['data_source']['realstate_website']['fields']
+    fields = config['data_source']['real_estate_website']['fields']
     property_schema = {field: None for field in fields}
     links_df = pd.read_csv(config['data_source']['file_paths']['links_file'])
     start_index = load_checkpoint(config)
@@ -472,15 +472,15 @@ def main(scrape_all = True):
     already_created = os.path.exists(config['data_source']['file_paths']['OUTPUT_FILE']) and start_index > 0
     if start_index > 0:
         logger.info(f"Resuming from index {start_index}")
-    property_accumelator = []
+    property_accumulator = []
     skipped_links = []
-    scrapper = SmartScraper(config)
+    scraper = SmartScraper(config)
     fail_count = 0
     for location in links_df.iloc[start_index:].itertuples():
         current_index = location.Index
         
         try:
-            page_soup = get_page_data(location.link, scrapper, config)
+            page_soup = get_page_data(location.link, scraper, config)
             if page_soup is None:
                 # Smarter way to avoid failed link instead of stopping the whole process
                 logger.error(f"Failed to retrieve page for {location.link}")
@@ -554,18 +554,18 @@ def main(scrape_all = True):
             page_data['district'] = location.district
             page_data['neighborhood'] = location.neighborhood
    
-            property_accumelator.append(page_data)
-            if len(property_accumelator) %1000 == 0 and len(property_accumelator) > 0:
+            property_accumulator.append(page_data)
+            if len(property_accumulator) %1000 == 0 and len(property_accumulator) > 0:
                 
                 if already_created:   
-                    safe_append_to_csv(property_accumelator, config)
+                    safe_append_to_csv(property_accumulator, config)
                 else:
-                    df_chunk = pd.DataFrame(property_accumelator)
+                    df_chunk = pd.DataFrame(property_accumulator)
                     df_chunk.to_csv(config['data_source']['file_paths']['OUTPUT_FILE'], index=False)
                     already_created = True
                 save_checkpoint(config, current_index + 1)
                 logger.info(f"Saved checkpoint at index {current_index + 1}")
-                property_accumelator = []
+                property_accumulator = []
                 if skipped_links:
                     logger.warning(f"Skipped links so far: {len(skipped_links)}")   
                     skipped_links_df = pd.DataFrame(skipped_links, columns=['skipped_links'])
@@ -575,12 +575,12 @@ def main(scrape_all = True):
 
         except (Exception,KeyboardInterrupt) as  e:
             logger.error(f"Error processing {location.link}: {e}")
-            if property_accumelator:
+            if property_accumulator:
                 
                 if already_created:   
-                     safe_append_to_csv(property_accumelator, config)
+                     safe_append_to_csv(property_accumulator, config)
                 else:
-                    df_chunk = pd.DataFrame(property_accumelator)
+                    df_chunk = pd.DataFrame(property_accumulator)
                     df_chunk.to_csv(config['data_source']['file_paths']['OUTPUT_FILE'], index=False)
                     already_created = True
                 save_checkpoint(config, current_index)
@@ -592,12 +592,12 @@ def main(scrape_all = True):
             break
     else:
     #Loop completed without break — flush remaining and clear checkpoint
-        if property_accumelator:
+        if property_accumulator:
             
             if already_created:
-                     safe_append_to_csv(property_accumelator, config)
+                     safe_append_to_csv(property_accumulator, config)
             else:
-                df_chunk = pd.DataFrame(property_accumelator)
+                df_chunk = pd.DataFrame(property_accumulator)
                 df_chunk.to_csv(config['data_source']['file_paths']['OUTPUT_FILE'], index=False)
         if skipped_links:
                     logger.warning(f"Skipped links so far: {len(skipped_links)}")   
@@ -606,5 +606,5 @@ def main(scrape_all = True):
 
         logger.info("Scraping completed. Checkpoint cleared.")
         
-    scrapper.close()
+    scraper.close()
 

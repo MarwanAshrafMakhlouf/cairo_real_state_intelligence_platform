@@ -312,7 +312,7 @@ Model performance varies by district due to sample size and market dynamics. See
 - 30.6% of sale listings are priced more than 25% above their district median
 - 24.2% are priced more than 25% below — representing potential value opportunities
 - Overpricing is more common in villas (10,138 listings) than apartments (7,584)
-- New Cairo concentrates the most anomalies on both ends — its size and diversity create the widest price spread of any distric
+- New Cairo concentrates the most anomalies on both ends — its size and diversity create the widest price spread of any district
 
 **8. Size vs Value Relationship**
 - Smallest units (under 50 sqm) command the highest price per sqm at 86,333 EGP/sqm

@@ -5,6 +5,7 @@ build/
 dist/
 wheels/
 *.egg-info
+.gitignore
 
 # Virtual environments
 .venv
@@ -17,3 +18,5 @@ logs/
 data/
 .streamlit/
 important/
+CLAUDE.md
+.claude

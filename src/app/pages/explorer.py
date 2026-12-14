@@ -34,7 +34,7 @@ with col_main:
         st.info("Choose a question above to get started.")
         st.stop()
     if selected.startswith("1."):
-        Q1.show_anwer(filtered_df, selected_transaction)
+        Q1.show_answer(filtered_df, selected_transaction)
     elif selected.startswith("2."):
         Q2.show_answer(filtered_df, selected_transaction)
     elif selected.startswith("3."):

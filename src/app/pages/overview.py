@@ -96,7 +96,7 @@ with col_main:
         fig2.add_trace(
             go.Bar(
                 x=stats[x_name], y=stats['median'],
-                name= "Median pric", yaxis="y1"
+                name= "Median price", yaxis="y1"
             )
         )
         fig2.add_trace(

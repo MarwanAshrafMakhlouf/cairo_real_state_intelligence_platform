@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-def show_anwer(df, selected_transaction):
+def show_answer(df, selected_transaction):
     # compute price per sqm
     df = df.copy()
     df['price_per_sqm'] = df['price'] / df['area (m²)']

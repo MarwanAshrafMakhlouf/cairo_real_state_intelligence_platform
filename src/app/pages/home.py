@@ -9,7 +9,7 @@ st.write("""
     compare districts, and estimate property values
 """)
 st.divider()
-st.markdown("> Data reflects listing scraped in Q1 2026 and does not represent the full Caior market.")
+st.markdown("> Data reflects listing scraped in Q1 2026 and does not represent the full Cairo market.")
 st.divider()
 st.write(
     "This platform is built around four tools — explore the Cairo "
@@ -28,7 +28,7 @@ with col1:
 
 with col2:
     st.markdown("**Market Explorer**")
-    st.write("Answer specific questions about pricing, demand and amenties")
+    st.write("Answer specific questions about pricing, demand and amenities")
     if st.button("Open", key="explorer"):
         st.switch_page("src/app/pages/explorer.py")
 with col3:

@@ -32,7 +32,7 @@ data_source:
   file_paths:
     raw_file: "..."
     cleaned_dataset: "..."
-  realstate_website:
+  real_estate_website:
     features_list: [...]
 ```
 
@@ -89,7 +89,7 @@ Drops the following columns unconditionally:
 
 #### `fix_boolean_features(df, config) → pd.DataFrame`
 
-Casts all columns listed under `config["data_source"]["realstate_website"]["features_list"]` to `bool`. These are binary amenity flags scraped from the listing page (e.g. `private garden`, `pool`, `security`).
+Casts all columns listed under `config["data_source"]["real_estate_website"]["features_list"]` to `bool`. These are binary amenity flags scraped from the listing page (e.g. `private garden`, `pool`, `security`).
 
 #### `fix_listing_date(df) → pd.DataFrame`
 
