@@ -15,9 +15,9 @@ def show_answer(df, selected_transaction):
         return
 
     amenities = {
-        'private_garden': 'Private garden',
+        'private garden': 'Private garden',
         'balcony':        'Balcony',
-        'pets_allowed':   'Pets allowed',
+        'pets allowed':   'Pets allowed',
         'security':       'Security',
     }
     amenities = {k: v for k, v in amenities.items() if k in df.columns}

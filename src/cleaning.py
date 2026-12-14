@@ -38,7 +38,7 @@ def drop_irrelevant_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 def fix_boolean_features(df: pd.DataFrame, config: dict) -> pd.DataFrame:
     try:
-        cols = config["data_source"]["realstate_website"]["features_list"]
+        cols = config["data_source"]["real_estate_website"]["features_list"]
         df[cols] = df[cols].astype(bool)
         logger.info(f"Cast {len(cols)} feature columns to bool")
         return df
