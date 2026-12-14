@@ -1,7 +1,9 @@
-# Cairo Real Estate Intelligence Platform — EDA Documentation
+# Exploratory Data Analysis
+
 **Author:** Marwan Ashraf
-**Last Updated:** May 2026
+**Last updated:** December 2026
 **Dataset:** 74,789 listings | 38 columns | 4 market segments
+
 ---
 
 ## Overview
@@ -9,6 +11,20 @@
 This document records the findings from the Exploratory Data Analysis phase of the Cairo Real Estate Intelligence Platform project. The goal of this phase was to understand the structure, distributions, and pricing dynamics of the Cairo real estate market before moving into feature engineering and modeling. The analysis covers geographic patterns, price behavior, feature relationships, outlier handling, and feature selection decisions.
 
 The dataset was split into four segments throughout the analysis: apartments for sale, apartments for rent, villas for sale, and villas for rent. This segmentation is intentional — each combination has fundamentally different pricing behavior, and treating them as one population would obscure more than it reveals.
+
+The analysis lives in `notebooks/EDA.ipynb`. It reads the cleaned dataset produced by `src/cleaning.py` (see [data_cleaning.md](data_cleaning.md)) and adds one column, `price_tier`.
+
+```mermaid
+flowchart TD
+    A[(cleaned dataset)] --> B[EDA notebook]
+    B --> C[apartments for sale]
+    B --> D[apartments for rent]
+    B --> E[villas for sale]
+    B --> F[villas for rent]
+    C & D & E & F --> G["price_tier<br/>per-segment quantiles"]
+    G --> H[(cleaned dataset<br/>with price_tier)]
+    H --> I[Streamlit app]
+```
 
 ---
 
@@ -84,7 +100,7 @@ Rather than dropping extreme-value listings as outliers, a price tier feature wa
 
 The tiers are defined per segment using within-segment quantiles. Anything below the 90th percentile is labeled standard. The 90th to 95th percentile range is premium. The 95th to 99th percentile range is luxury. Anything above the 99th percentile is ultra_luxury. This means the thresholds differ between, for example, villa sales and apartment rentals, which is correct — a luxury apartment rental and a luxury villa sale represent very different price points in absolute terms.
 
-This approach avoids the information loss of dropping high-value listings while also preventing extreme values from dominating the loss function during regression. The price_tier column will be used as a feature in the model alongside the raw price target.
+This approach avoids the information loss of dropping high-value listings, and lets the analysis and the app separate them from the standard market. The price_tier column is computed from the price itself, so it is not a model feature: using it would leak the target into the inputs. It is kept for analysis and the app only.
 
 ---
 
@@ -126,11 +142,11 @@ Area, bedrooms, and bathrooms are all legitimately correlated with price in the 
 
 Missing values were examined at the segment level rather than globally, because several columns are missing by design rather than at random.
 
-Rental_frequency is only meaningful for rental listings. Payment_option and completion_status are only meaningful for sale listings. Evaluating their global missingness rates makes them look severely incomplete, but within their relevant segments the rates are acceptable and follow a structural logic tied to the property type.
+`rental frequency` is only meaningful for rental listings. `payment option` and `completion status` are only meaningful for sale listings. Evaluating their global missingness rates makes them look severely incomplete, but within their relevant segments the rates are acceptable and follow a structural logic tied to the property type.
 
-The handling plan for each column is as follows. Deposit and insurance will be dropped entirely — data leakage and 95% missing, with nothing to salvage. Furnished and ownership have genuine missingness of 16 to 20% within their relevant segments and will be filled with an unknown category during preprocessing. Delivery_term will be converted to a binary is_offplan feature, since its missingness itself carries the signal — a null means the property is not off-plan.
+The handling plan for each column is as follows. Deposit and insurance will be dropped entirely — data leakage and 95% missing, with nothing to salvage. Furnished and ownership have genuine missingness of 16 to 20% within their relevant segments and will be filled with an unknown category during preprocessing. The off-plan signal is already captured by the `is_off_plan` flag, which the cleaning pipeline derives from `delivery date`; a missing delivery date means the property is not off-plan. `delivery term` (the finishing level) stays about 71% missing even after imputation from titles, so it is kept for analysis only.
 
-The floor level (level_clean) column has high missingness for villas, which is expected since floor level is a meaningful concept almost exclusively for apartments. The district-level breakdown of level_clean missingness for apartments showed that some districts report floor level reliably while others rarely do, which will inform how the feature is handled during preprocessing.
+The floor level (`level_clean`) column has high missingness for villas, which is expected since floor level is a meaningful concept almost exclusively for apartments. The district-level breakdown of level_clean missingness for apartments showed that some districts report floor level reliably while others rarely do, which will inform how the feature is handled during preprocessing.
 
 Maids room and elevator will be dropped. Both show near-zero or near-100% distributions across all segments, which means they carry almost no discriminative signal for the model.
 
@@ -150,9 +166,9 @@ Maids room, elevator, and pool show near-zero or heavily one-sided distributions
 
 The following decisions were made during or as a result of the EDA, and will be implemented in the preprocessing phase before modeling.
 
-Columns to drop: deposit, insurance (data leakage), maids room, elevator (near-zero variance).
+Columns to drop: deposit, insurance and price_tier (all derived from the price, so data leakage), maids room, elevator (near-zero variance).
 
-Columns to engineer: delivery_term will become a binary is_offplan flag. Price tiers (standard, premium, luxury, ultra_luxury) will be retained as a derived feature computed per segment using within-segment quantiles.
+Columns to engineer: none beyond the cleaning pipeline's `is_off_plan` flag. Price tiers (standard, premium, luxury, ultra_luxury) are kept in the dataset for analysis and the app, computed per segment using within-segment quantiles, but not used as a model input.
 
 Missing value strategy: segment-aware imputation for furnished, ownership, and similar columns. Unknown category fill where genuine missingness exists. Structural nulls treated as a feature value, not as missing data.
 
@@ -227,6 +243,28 @@ Property subtype is the second most important driver within each property type. 
 
 Area, bedrooms, and bathrooms are valid features but highly inter-correlated. All three are proxies for physical size, and one or more may be dropped during feature selection without meaningful performance loss.
 
-Sale prices are strongly right-skewed across both property types. Rental prices are similarly skewed, with villa rentals showing three times the median price and far greater variance than apartment rentals. Price tiers were engineered to preserve legitimate high-value listings without allowing extreme values to dominate the model.
+Sale prices are strongly right-skewed across both property types. Rental prices are similarly skewed, with villa rentals showing three times the median price and far greater variance than apartment rentals. Price tiers were engineered to keep legitimate high-value listings in the data while letting the analysis separate them from the standard market.
 
-Deposit and insurance will be dropped as data leakage. Missing values in rental_frequency, payment_option, completion_status, and delivery_term are structural and by design, not random — each will be handled appropriately in the preprocessing phase using segment-aware logic.
+Deposit, insurance and price_tier will be kept out of the model as data leakage. Missing values in `rental frequency`, `payment option`, `completion status`, and `delivery term` are structural and by design, not random — each will be handled appropriately in the preprocessing phase using segment-aware logic.
+
+---
+
+## Code References
+
+| Component | File | Key Symbols |
+|---|---|---|
+| Analysis and price tiers | `notebooks/EDA.ipynb` | `price_tier` column |
+| Input dataset | `src/cleaning.py` | `main()`, `save_cleaned_data()` |
+| Market Explorer questions | `src/app/questions/` | `show_answer()` in each `QN.py` |
+| Explorer page | `src/app/pages/explorer.py` | `QUESTIONS` |
+
+## Glossary
+
+| Term | Definition |
+|---|---|
+| Segment | One of the four combinations of property type (apartments, villas) and sale or rent |
+| Price tier | standard, premium, luxury or ultra_luxury, from the 90th, 95th and 99th price percentiles within a segment |
+| Mean-to-median ratio | A district's mean price divided by its median; far above 1 means a few expensive listings inflate the mean |
+| Data leakage | A model input computed from the target (the price), which makes the model look better than it is |
+| Off-plan | A unit sold before it is built, flagged by `is_off_plan` |
+| Subtype | The finer property kind within a type, such as Penthouse, Duplex, iVilla or Stand Alone Villa |
