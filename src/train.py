@@ -211,6 +211,53 @@ def compare_candidates(df: pd.DataFrame, segment: str, config: dict, params: dic
         raise
 
 
+def compare_combined(df: pd.DataFrame, segment: str, name: str, params: dict, config: dict) -> tuple:
+    """
+    Train the chosen candidate on this segment together with a related, larger segment
+    (villa rentals with apartment rentals), with property_type as a feature, and score it
+    on this segment's rows only, using the same folds and test rows as the segment's own model.
+
+    Args:
+        df (pd.DataFrame): The segment's listings
+        segment (str): The segment name
+        name (str): The candidate chosen for the segment
+        params (dict): Its tuned parameters
+        config (dict): The configuration dictionary loaded from config.yaml
+    Returns:
+        tuple: (combined listings, configuration with property_type added, cv and test scores)
+    """
+    partner = config["models"]["combined_with"][segment]
+    try:
+        partner_df = load_segment(config, partner)
+        df = df.assign(property_type=segment.split("_")[0])
+        partner_df = partner_df.assign(property_type=partner.split("_")[0])
+        combined = pd.concat([df, partner_df], ignore_index=True)
+        combined_config = copy.deepcopy(config)
+        combined_config["models"]["category_columns"] = config["models"]["category_columns"] + ["property_type"]
+
+        is_own = combined["property_type"] == segment.split("_")[0]
+        train = combined[combined["split"] == "train"]
+        own_train = train[is_own[train.index]]
+        cv_predicted = pd.Series(np.nan, index=own_train.index)
+        for fold in sorted(own_train["fold"].unique()):
+            is_valid = own_train["fold"] == fold
+            fit_rows = train[train["fold"] != fold]
+            cv_predicted[is_valid] = fit_predict(fit_rows, own_train[is_valid], combined_config, name, params)
+
+        own_test = combined[(combined["split"] == "test") & is_own]
+        test_predicted = pd.Series(fit_predict(train, own_test, combined_config, name, params), index=own_test.index)
+
+        scores = {"cv": score(own_train["price"], cv_predicted), "test": score(own_test["price"], test_predicted)}
+        pd.DataFrame(scores).T.to_csv(
+            os.path.join(config["models"]["results_directory"], f"{segment}_combined_{name}_scores.csv"))
+        logger.info(f"{segment} combined with {partner} — cv: {scores['cv']}")
+        logger.info(f"{segment} combined with {partner} — test: {scores['test']}")
+        return combined, combined_config, scores
+    except Exception as e:
+        logger.error(f"Failed to compare {segment} combined with {partner}: {e}")
+        raise
+
+
 def save_model(df: pd.DataFrame, segment: str, name: str, params: dict, config: dict) -> None:
     """
     Fit the chosen candidate on all train rows and save it, with the column lists it was trained on.
@@ -257,6 +304,14 @@ def main(segment: str):
     params = tune_candidates(df, segment, config)
 
     best = compare_candidates(df, segment, config, params)
+
+    if segment in config["models"].get("combined_with", {}):
+        combined, combined_config, scores = compare_combined(df, segment, best, params[best], config)
+        own = pd.read_csv(os.path.join(config["models"]["results_directory"], f"{segment}_comparison.csv"), index_col=0)
+        # chosen on cross-validation, like the candidates; the test score is only reported
+        if scores["cv"]["typical_error"] < own.loc[best, "cv_typical_error"]:
+            logger.info(f"{segment}: the combined model is better, saving it")
+            df, config = combined, combined_config
 
     save_model(df, segment, best, params[best], config)
 
