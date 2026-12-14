@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from functools import partial
@@ -9,10 +10,11 @@ import yaml
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import Ridge
+from sklearn.model_selection import ParameterGrid
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler, TargetEncoder
 
-from src.evaluation import evaluate, load_segment, predict_baseline
+from src.evaluation import cross_validate, evaluate, load_segment, predict_baseline, score
 from src.utils import get_logger
 
 logger = get_logger("train")
@@ -47,13 +49,14 @@ def prepare_features(df: pd.DataFrame, config: dict) -> pd.DataFrame:
     return X
 
 
-def build_model(name: str, config: dict) -> Pipeline:
+def build_model(name: str, config: dict, params: dict = None) -> Pipeline:
     """
     Build one candidate model as a pipeline from raw inputs to log price per m2.
 
     Args:
         name (str): One of the names in config models.candidates
         config (dict): The configuration dictionary loaded from config.yaml
+        params (dict): Regressor parameters that replace the defaults, e.g. from tuning
     Returns:
         Pipeline: The unfitted model
     """
@@ -91,10 +94,11 @@ def build_model(name: str, config: dict) -> Pipeline:
                                                   random_state=seed)
     else:
         raise ValueError(f"Unknown model '{name}'")
+    regressor.set_params(**(params or {}))
     return Pipeline([("encoder", encoder), ("regressor", regressor)])
 
 
-def fit_predict(train: pd.DataFrame, rows: pd.DataFrame, config: dict, name: str) -> np.ndarray:
+def fit_predict(train: pd.DataFrame, rows: pd.DataFrame, config: dict, name: str, params: dict = None) -> np.ndarray:
     """
     Fit a candidate on the training rows and predict prices for other rows.
 
@@ -106,15 +110,55 @@ def fit_predict(train: pd.DataFrame, rows: pd.DataFrame, config: dict, name: str
         rows (pd.DataFrame): The rows to predict
         config (dict): The configuration dictionary loaded from config.yaml
         name (str): The candidate's name
+        params (dict): Regressor parameters that replace the defaults
     Returns:
         np.ndarray: The predicted prices
     """
-    model = build_model(name, config)
+    model = build_model(name, config, params)
     model.fit(prepare_features(train, config), np.log(train["price"] / train["area (m²)"]))
     return np.exp(model.predict(prepare_features(rows, config))) * rows["area (m²)"].to_numpy()
 
 
-def compare_candidates(df: pd.DataFrame, segment: str, config: dict) -> str:
+def tune_candidates(df: pd.DataFrame, segment: str, config: dict) -> dict:
+    """
+    Grid-search the parameters of every candidate that has a search space in config,
+    scoring each setting by its cross-validation typical error on the grouped folds.
+
+    Args:
+        df (pd.DataFrame): The segment's listings
+        segment (str): The segment name
+        config (dict): The configuration dictionary loaded from config.yaml
+    Returns:
+        dict: The best parameters for each candidate (empty for candidates without a search space)
+    """
+    directory = config["models"]["results_directory"]
+    try:
+        os.makedirs(directory, exist_ok=True)
+        train = df[df["split"] == "train"]
+        best_params = {name: {} for name in config["models"]["candidates"]}
+        trials = []
+
+        for name, grid in config["models"]["search"].items():
+            best_error = np.inf
+            for params in ParameterGrid(grid):
+                predicted = cross_validate(df, partial(fit_predict, name=name, params=params), config)
+                error = score(train["price"], predicted)["typical_error"]
+                trials.append({"model": name, **params, "cv_typical_error": error})
+                logger.info(f"{segment} {name} {params}: {error}%")
+                if error < best_error:
+                    best_error, best_params[name] = error, params
+            logger.info(f"{segment} {name} best: {best_params[name]} at {best_error}%")
+
+        pd.DataFrame(trials).to_csv(os.path.join(directory, f"{segment}_tuning.csv"), index=False)
+        with open(os.path.join(directory, f"{segment}_params.json"), "w") as f:
+            json.dump(best_params, f, indent=2)
+        return best_params
+    except Exception as e:
+        logger.error(f"Failed to tune candidates on {segment}: {e}")
+        raise
+
+
+def compare_candidates(df: pd.DataFrame, segment: str, config: dict, params: dict) -> str:
     """
     Score the baseline and every candidate on the segment and pick the best candidate by its
     cross-validation typical error. The test set is scored too, but never used to choose.
@@ -123,13 +167,14 @@ def compare_candidates(df: pd.DataFrame, segment: str, config: dict) -> str:
         df (pd.DataFrame): The segment's listings
         segment (str): The segment name
         config (dict): The configuration dictionary loaded from config.yaml
+        params (dict): The tuned parameters for each candidate
     Returns:
         str: The name of the best candidate
     """
     try:
         results = {"baseline": evaluate(df, predict_baseline, "baseline", segment, config)}
         for name in config["models"]["candidates"]:
-            results[name] = evaluate(df, partial(fit_predict, name=name), name, segment, config)
+            results[name] = evaluate(df, partial(fit_predict, name=name, params=params[name]), name, segment, config)
 
         comparison = pd.DataFrame({name: {f"{part}_{metric}": value
                                           for part, scores in result.items()
@@ -146,7 +191,7 @@ def compare_candidates(df: pd.DataFrame, segment: str, config: dict) -> str:
         raise
 
 
-def save_model(df: pd.DataFrame, segment: str, name: str, config: dict) -> None:
+def save_model(df: pd.DataFrame, segment: str, name: str, params: dict, config: dict) -> None:
     """
     Fit the chosen candidate on all train rows and save it.
 
@@ -154,16 +199,17 @@ def save_model(df: pd.DataFrame, segment: str, name: str, config: dict) -> None:
         df (pd.DataFrame): The segment's listings
         segment (str): The segment name
         name (str): The chosen candidate
+        params (dict): Its tuned parameters
         config (dict): The configuration dictionary loaded from config.yaml
     """
     directory = config["models"]["models_directory"]
     try:
         os.makedirs(directory, exist_ok=True)
         train = df[df["split"] == "train"]
-        model = build_model(name, config)
+        model = build_model(name, config, params)
         model.fit(prepare_features(train, config), np.log(train["price"] / train["area (m²)"]))
         path = os.path.join(directory, f"{segment}.joblib")
-        joblib.dump({"name": name, "model": model}, path)
+        joblib.dump({"name": name, "params": params, "model": model}, path)
         logger.info(f"Saved {segment} {name} model, fitted on {len(train)} rows, to '{path}'")
     except Exception as e:
         logger.error(f"Failed to save {segment} model: {e}")
@@ -183,9 +229,11 @@ def main(segment: str):
 
     df = load_segment(config, segment)
 
-    best = compare_candidates(df, segment, config)
+    params = tune_candidates(df, segment, config)
 
-    save_model(df, segment, best, config)
+    best = compare_candidates(df, segment, config, params)
+
+    save_model(df, segment, best, params[best], config)
 
     logger.info(f"Training for {segment} completed successfully")
 
