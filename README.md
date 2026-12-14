@@ -248,6 +248,7 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
 - **[data_cleaning.md](docs/data_cleaning.md)** - Cleaning decisions, imputation methodology, and findings
 - **[EDA.md](docs/EDA.md)** - Exploratory analysis and market insights
 - **[feature_engineering.md](docs/feature_engineering.md)** - Modeling tables, grouped train/test split and title features
+- **[price_models.md](docs/price_models.md)** - The four price models, how they were chosen, and their results
 
 ---
 
