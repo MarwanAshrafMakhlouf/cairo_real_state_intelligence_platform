@@ -213,7 +213,7 @@ def compare_candidates(df: pd.DataFrame, segment: str, config: dict, params: dic
 
 def save_model(df: pd.DataFrame, segment: str, name: str, params: dict, config: dict) -> None:
     """
-    Fit the chosen candidate on all train rows and save it.
+    Fit the chosen candidate on all train rows and save it, with the column lists it was trained on.
 
     Args:
         df (pd.DataFrame): The segment's listings
@@ -229,7 +229,11 @@ def save_model(df: pd.DataFrame, segment: str, name: str, params: dict, config: 
         model = build_model(name, config, params)
         model.fit(prepare_features(train, config), np.log(train["price"] / train["area (m²)"]))
         path = os.path.join(directory, f"{segment}.joblib")
-        joblib.dump({"name": name, "params": params, "model": model}, path)
+        # segments use different columns (rentals have no payment option), so each model carries its own lists
+        columns = {key: config["models"][key] for key in
+                   ["numeric_columns", "flag_columns", "category_columns", "target_encoded_columns"]}
+        columns["amenity_columns"] = config["data_source"]["real_estate_website"]["features_list"]
+        joblib.dump({"name": name, "params": params, "columns": columns, "model": model}, path)
         logger.info(f"Saved {segment} {name} model, fitted on {len(train)} rows, to '{path}'")
     except Exception as e:
         logger.error(f"Failed to save {segment} model: {e}")
