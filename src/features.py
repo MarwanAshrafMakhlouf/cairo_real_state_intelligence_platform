@@ -146,6 +146,137 @@ def recover_phases(df: pd.DataFrame) -> pd.DataFrame:
         raise
 
 
+def strip_place_names(df: pd.DataFrame, config: dict) -> pd.Series:
+    """
+    Lowercase the titles and remove every place name in the location tree, because many
+    compound names contain feature words ("Mountain View", "Lake View", "Garden City").
+
+    Args:
+        df (pd.DataFrame): The listings
+        config (dict): The configuration dictionary, with the district > area > neighborhood tree
+    Returns:
+        pd.Series: The cleaned titles
+    """
+    names = set()
+    for district in config["locations"]:
+        names.add(district["district"])
+        for area in district["areas"]:
+            names.add(area["name"])
+            names.update(place["name"] for place in area["neighborhoods"])
+    names = {name.lower().replace(" compound", "").strip() for name in names}
+    # longest first, so "mountain view icity" is removed before "mountain view"
+    pattern = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+    return df["title"].fillna("").str.lower().str.replace(rf"\b(?:{pattern})\b", " ", regex=True)
+
+
+def extract_finishing(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Read the finishing level from the title, keeping the quality tiers that the cleaning
+    pipeline merges into "finished". Falls back to the delivery term when the title says nothing.
+
+    Checked from the most specific signal down, so "semi finished super lux" is semi finished.
+
+    Args:
+        df (pd.DataFrame): The listings
+    Returns:
+        pd.DataFrame: The listings with a finishing column
+    """
+    try:
+        title = df["title"].fillna("").str.lower()
+        tiers = [
+            ("not_finished", r"core\s*&\s*shell|not[\s\-]*finished|unfinished|بدون\s*تشطيب|على\s*الطوب"),
+            ("semi_finished", r"semi[\s\-]*finish|نص\s*تشطيب|نصف\s*تشطيب"),
+            ("ultra_lux", r"ultra\s*super\s*lux|الترا\s*سوبر\s*لوكس|التر\s*سوبر\s*لوكس"),
+            ("super_lux", r"super\s*lux|high\s*lux|سوبر\s*لوكس|سوبرلوكس|هاي\s*لوكس"),
+            ("lux", r"\blux\b|\bluxury\s*finish|لوكس|فندقي|فندقى"),
+            ("finished", r"finish|متشطب|تشطيب"),
+        ]
+        df["finishing"] = pd.NA
+        for tier, pattern in reversed(tiers):
+            # reversed, so the most specific tier is written last and wins
+            df.loc[title.str.contains(pattern, regex=True), "finishing"] = tier
+
+        from_title = df["finishing"].notna().sum()
+        delivery_term = df["delivery term"].str.replace(" ", "_").replace("core_&_shell", "not_finished")
+        df["finishing"] = df["finishing"].fillna(delivery_term).fillna("unknown").astype("string")
+
+        logger.info(f"Read finishing from {from_title} titles: {df['finishing'].value_counts().to_dict()}")
+        return df
+    except Exception as e:
+        logger.error(f"Failed to extract finishing: {e}")
+        raise
+
+
+def extract_view(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """
+    Read what the unit overlooks from the title, as one category: nile, golf, lake, pool,
+    landscape, other (a view of something else), or none. The rarest and most valuable view wins.
+
+    Args:
+        df (pd.DataFrame): The listings
+        config (dict): The configuration dictionary, with the location tree
+    Returns:
+        pd.DataFrame: The listings with a view column
+    """
+    try:
+        title = strip_place_names(df, config)
+        views = [
+            ("nile", r"\bnile\b|النيل"),
+            ("golf", r"\bgolf\b|جولف"),
+            ("lake", r"\blakes?\b|\blagoons?\b|\bcrystal\b|بحير|لاجون|كريستال"),
+            ("pool", r"\bpools?\s*view|(?:view|overlook\w*|direct(?:ly)?\s*on)\s+(?:\w+\s+){0,2}pools?\b"
+                     r"|حمام\s*سباحة|على\s*البول"),
+            ("landscape", r"landscape|garden\s*view|park\s*view|\bgreen(?:ery)?\b|لاند\s*سكيب|لاندسكيب|جاردن\s*فيو"),
+            ("other", r"\bviews?\b|overlook\w*|فيو|ڤيو|اطلالة|إطلالة|اطلاله"),
+        ]
+        df["view"] = "none"
+        for view, pattern in reversed(views):
+            df.loc[title.str.contains(pattern, regex=True), "view"] = view
+        df["view"] = df["view"].astype("string")
+
+        logger.info(f"Read views from titles: {df['view'].value_counts().to_dict()}")
+        return df
+    except Exception as e:
+        logger.error(f"Failed to extract view: {e}")
+        raise
+
+
+def extract_title_flags(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """
+    Read three yes/no signals from the title:
+    - is_corner: a corner unit
+    - has_garden: the unit has its own garden (not a garden view). Kept apart from the
+      private garden amenity, which sellers tick for any building with a shared garden
+    - is_urgent: the seller wants a quick sale or says the price is below the market
+
+    Args:
+        df (pd.DataFrame): The listings
+        config (dict): The configuration dictionary, with the location tree
+    Returns:
+        pd.DataFrame: The listings with is_corner, has_garden and is_urgent columns
+    """
+    try:
+        title = strip_place_names(df, config)
+
+        df["is_corner"] = title.str.contains(r"\bcorner\b|ناصي|كورنر", regex=True)
+
+        garden_view = r"garden\s*view|جاردن\s*فيو"
+        has_garden = title.str.contains(r"\bgardens?\b|جاردن|حديقة|حديقه|بحديق", regex=True)
+        df["has_garden"] = has_garden & ~title.str.contains(garden_view, regex=True)
+
+        urgent = (r"\burgent|quick\s*sale|for\s*fast\s*sale|below\s*(?:the\s*)?market|less\s*than\s*(?:the\s*)?market"
+                  r"|عاجل|لسرعة\s*البيع|للسرعة|بيع\s*سريع|أقل\s*من\s*سعر\s*السوق|اقل\s*من\s*سعر\s*السوق|تحت\s*سعر\s*السوق")
+        df["is_urgent"] = title.str.contains(urgent, regex=True)
+
+        logger.info(
+            f"Flagged {df['is_corner'].sum()} corner units, {df['has_garden'].sum()} with a garden "
+            f"and {df['is_urgent'].sum()} urgent sales from titles")
+        return df
+    except Exception as e:
+        logger.error(f"Failed to extract title flags: {e}")
+        raise
+
+
 def drop_reposts(df: pd.DataFrame, config: dict) -> pd.DataFrame:
     # the same unit posted again with the same price and title adds nothing but weight
     try:
@@ -322,6 +453,10 @@ def main():
     df = recover_phases(df)
     # a null neighborhood usually means the area is already the compound
     df["location"] = df["neighborhood"].fillna(df["area"]).fillna(df["district"])
+
+    df = extract_finishing(df)
+    df = extract_view(df, config)
+    df = extract_title_flags(df, config)
 
     df = drop_reposts(df, config)
     df = add_group_id(df, config)
