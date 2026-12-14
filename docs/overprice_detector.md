@@ -28,6 +28,11 @@ flowchart TD
     M -->|test listings<br/>and price outliers| G
     D --> G
     G --> H[(scored_listings.parquet<br/>all 4 segments)]
+    H --> U["upload.py"]
+    M --> U
+    D --> U
+    U --> HF[(Hugging Face<br/>models/)]
+    HF --> P["estimator page<br/>estimate + asking price check"]
 ```
 
 ## Components
@@ -63,11 +68,34 @@ Columns added to each listing:
 | `above_range` | The asking price is above the range: above similar listings |
 | `below_range` | The asking price is below the range |
 
+### Upload
+
+**Location**: `src/upload.py`
+
+**Key Functions**:
+- `list_model_files()` - Collects each segment's model, range and typical listing, and the scored listings, failing if any is missing
+- `upload_files()` - Uploads them in one commit to the `models/` folder of the Hugging Face dataset repository the app reads from. The token comes from `.streamlit/secrets.toml` and must have write access
+
+### Estimator page
+
+**Location**: `src/app/pages/estimator.py`, with `load_price_model()` and `load_scored_listings()` in `src/app/data_loader.py`
+
+The page prices a unit described by the user and, if they enter an asking price, runs the same check:
+- **Inputs**: district and compound or neighborhood, chosen from the scored listings so the model has seen them; size, bedrooms and bathrooms, starting at the location's median; subtype and finishing; and the other inputs under "More details", starting at the segment's typical listing
+- **Estimate**: the predicted price, its range, and the price per m²
+- **Overprice check**: an asking price above the range is "above similar listings", below it "below similar listings", otherwise "in line"
+- **Charts**: the asking price per m² of listings in the same location and of a similar size (within 30%, when there are at least 10), with the range and the estimate marked; and the inputs that move the estimate most, from `explain_listing()` in `src/explain.py`
+- **Key Insights**: the range, the estimate against the location's median, the strongest drivers, and the share of the location's listings above similar listings
+
+The model files carry their own column lists, so the app needs no `config.yaml`.
+
 ## Data Flow
 
 1. `train.py` saves each segment's model with its chosen candidate and parameters.
 2. `price_range.py` refits that candidate on each set of four folds to predict the fifth, measures the range, checks it on test, and saves the range and the out-of-fold predictions.
 3. `overprice.py` combines the out-of-fold predictions with final-model predictions for the test listings and price outliers, flags each listing, and writes `scored_listings.parquet`.
+4. `upload.py` sends the models, ranges, typical listings and scored listings to Hugging Face.
+5. The estimator page downloads them once (cached), predicts the user's unit with `predict_range()`, and compares the asking price with the range.
 
 ## Results
 
@@ -75,8 +103,8 @@ Columns added to each listing:
 
 | Segment | Range around the prediction | Inside the range (test) | Above the range (test) |
 |---|---|---|---|
-| Apartments for sale | 0.81× to 1.26× | 81.2% | 9.9% |
-| Villas for sale | 0.76× to 1.33× | 82.1% | 8.6% |
+| Apartments for sale | 0.81× to 1.26× | 81.6% | 9.6% |
+| Villas for sale | 0.76× to 1.34× | 81.9% | 8.5% |
 | Apartments for rent | 0.77× to 1.31× | 79.3% | 10.7% |
 | Villas for rent | 0.75× to 1.39× | 83.9% | 9.1% |
 
@@ -88,16 +116,16 @@ All 71,237 listings are scored. About 10% of each segment is above the range by 
 
 | Segment | Listings | Above similar listings | Below |
 |---|---|---|---|
-| Apartments for sale | 37,695 | 3,781 (10.0%) | 3,711 |
-| Villas for sale | 17,381 | 1,693 (9.7%) | 1,722 |
+| Apartments for sale | 37,695 | 3,761 (10.0%) | 3,694 |
+| Villas for sale | 17,381 | 1,690 (9.7%) | 1,735 |
 | Apartments for rent | 13,492 | 1,368 (10.1%) | 1,396 |
 | Villas for rent | 2,669 | 262 (9.8%) | 262 |
 
-Listings flagged `is_urgent` (a quick sale or "below market" in the title) are less often above the range (6.5% against 10%), which fits what their titles claim.
+Listings flagged `is_urgent` (a quick sale or "below market" in the title) are less often above the range (7.2% against 10%), which fits what their titles claim.
 
 ## Limitations
 
-- **One range width per segment.** The range has the same relative width everywhere in a segment. Where the model is less accurate, more listings fall outside it: Maadi has 24% of apartment rentals above the range and 20% of apartment sales, twice the average. In those districts a flag means less, and a district-specific width would be fairer.
+- **One range width per segment.** The range has the same relative width everywhere in a segment. Where the model is less accurate, more listings fall outside it: Maadi has 24% of apartment rentals above the range and 20% of apartment sales, and Nasr City 19% of apartment sales, about twice the average. In those districts a flag means less, and a district-specific width would be fairer.
 - **Asking prices.** The data has no sale prices, so the detector compares a listing with other asking prices. A whole market asking too much would not show.
 - **What the model can't see.** The view from a specific unit, its condition, or a better building within a compound are not in the data. A listing above the range may be justified by them.
 
@@ -115,6 +143,7 @@ Listings flagged `is_urgent` (a quick sale or "below market" in the title) are l
 From the repository root, after training the four models:
 1. `uv run python -m src.price_range` (refits each model five times, a few minutes)
 2. `uv run python -m src.overprice`
+3. `uv run python -m src.upload` (needs a write token)
 
 ## Code References
 
@@ -124,6 +153,9 @@ From the repository root, after training the four models:
 | Scoring | `src/overprice.py` | `score_segment()`, `save_scored()`, `main()` |
 | Out-of-fold predictions | `src/evaluation.py` | `cross_validate()` |
 | Model refits | `src/train.py` | `fit_predict()`, `exclude_columns()` |
+| Upload | `src/upload.py` | `list_model_files()`, `upload_files()` |
+| App loading | `src/app/data_loader.py` | `load_price_model()`, `load_scored_listings()` |
+| Estimator page | `src/app/pages/estimator.py` | `category_options()`, `format_price()` |
 
 ## Glossary
 

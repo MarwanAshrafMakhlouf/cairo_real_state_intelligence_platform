@@ -11,12 +11,14 @@ Every model is judged against a simple baseline: the median price per m² of the
 
 | Segment | Model | Typical error, cross-validation | Typical error, test | Baseline, test |
 |---|---|---|---|---|
-| Apartments for sale | Random forest | 10.1% | 9.6% | 13.8% |
-| Villas for sale | Random forest | 12.1% | 11.5% | 18.0% |
+| Apartments for sale | Gradient boosting | 10.4% | 10.0% | 13.8% |
+| Villas for sale | Gradient boosting | 12.7% | 12.3% | 18.0% |
 | Apartments for rent | Gradient boosting | 12.1% | 12.7% | 21.4% |
 | Villas for rent | Random forest | 14.0% | 14.2% | 25.0% |
 
 The typical error is the median absolute percentage error: half the listings are predicted closer than this to their asking price. Rent prices are monthly.
+
+For sales the random forest scores best, but its files are too large to serve from the app, so the best model under the size limit is the one saved (see [Model size](#model-size)).
 
 ## Architecture Diagram
 
@@ -27,7 +29,7 @@ flowchart TD
     C --> D["compare_candidates()<br/>baseline, ridge, random forest,<br/>gradient boosting"]
     D --> E{"combined_with<br/>configured?"}
     E -->|villas_rent| F["compare_combined()<br/>train with apartment rentals"]
-    E -->|other segments| G["save_model()<br/>fit best on all train rows"]
+    E -->|other segments| G["save_model()<br/>best candidate under<br/>the size limit"]
     F --> G
     G --> H[(data/models/segment.joblib)]
     H --> I["explain.py<br/>importance + typical listing"]
@@ -63,7 +65,7 @@ Models are chosen on cross-validation only. The test rows are scored for every c
 - `tune_candidates()` - Grid search for the two tree models
 - `compare_candidates()` - Scores the baseline and all candidates, picks the lowest cross-validation error
 - `compare_combined()` - For villa rentals, also trains together with apartment rentals and keeps that model only if it scores better
-- `save_model()` - Fits the chosen candidate on all train rows and saves it with its parameters and column lists
+- `save_model()` - Fits a candidate on all train rows and saves it, compressed, with its parameters and column lists. A file over `models.max_model_mb` is deleted and the next candidate in the ranking is tried
 
 **What the models predict.** The target is the log of the price per m². Location sets the price per m² far more than size does, and the log keeps the expensive tail from dominating the fit. The predicted price is the predicted price per m² times the size.
 
@@ -112,12 +114,12 @@ Typical error in percent, cross-validation / test.
 
 | Segment | Baseline | Ridge | Random forest | Gradient boosting |
 |---|---|---|---|---|
-| Apartments for sale | 14.2 / 13.8 | 13.7 / 13.9 | **10.1 / 9.6** | 10.4 / 10.0 |
-| Villas for sale | 18.9 / 18.0 | 17.4 / 17.4 | **12.1 / 11.5** | 12.7 / 12.3 |
+| Apartments for sale | 14.2 / 13.8 | 13.7 / 13.9 | 10.1 / 9.6 | **10.4 / 10.0** |
+| Villas for sale | 18.9 / 18.0 | 17.4 / 17.4 | 12.1 / 11.5 | **12.7 / 12.3** |
 | Apartments for rent | 23.1 / 21.4 | 15.1 / 14.3 | 12.3 / 12.5 | **12.1 / 12.7** |
 | Villas for rent | 23.1 / 25.0 | 17.4 / 17.9 | **14.0 / 14.2** | 14.3 / 14.0 |
 
-Random forest and gradient boosting are close everywhere; the choice is made on cross-validation, so apartment rent goes to gradient boosting by 0.2 points even though its test score is slightly behind.
+The saved model is in bold. Random forest and gradient boosting are close everywhere. The choice is made on cross-validation, so apartment rent goes to gradient boosting by 0.2 points even though its test score is slightly behind. For sales the random forest wins but is over the size limit, so gradient boosting is saved.
 
 The rent models gain the most over the baseline, as the baseline ignores furnishing, which is worth about 83% per m² for apartment rentals. Even ridge, a linear model, cuts the rent error from 23% to 15%.
 
@@ -125,12 +127,25 @@ The rent models gain the most over the baseline, as the baseline ignores furnish
 
 | Segment | Model | Parameters |
 |---|---|---|
-| Apartments for sale | Random forest | `max_features` 0.7, `min_samples_leaf` 1 |
-| Villas for sale | Random forest | `max_features` 0.7, `min_samples_leaf` 1 |
+| Apartments for sale | Gradient boosting | `learning_rate` 0.06, `max_leaf_nodes` 127, `min_samples_leaf` 10 |
+| Villas for sale | Gradient boosting | `learning_rate` 0.03, `max_leaf_nodes` 127, `min_samples_leaf` 30 |
 | Apartments for rent | Gradient boosting | `learning_rate` 0.03, `max_leaf_nodes` 127, `min_samples_leaf` 10 |
 | Villas for rent | Random forest | `max_features` 0.7, `min_samples_leaf` 2 |
 
 Random forests use 300 trees and gradient boosting 500 iterations. For apartments for sale, tuning lowered the random forest's error from 10.5% to 10.1%. Several best settings sit at the edge of their grids, so a wider search may gain a little more.
+
+### Model size
+
+The app downloads all four models and keeps them in memory on a small free server. A random forest of 300 deep trees grows with the data: the apartment sale forest is 769 MB on disk, 175 MB compressed, and the villa sale forest 82 MB compressed. Gradient boosting models are 1-3 MB.
+
+| Segment | Saved model | Size (compressed) | Cost against the random forest |
+|---|---|---|---|
+| Apartments for sale | Gradient boosting | 2.3 MB | +0.3 points cross-validation, +0.4 test |
+| Villas for sale | Gradient boosting | 2.6 MB | +0.6 points cross-validation, +0.8 test |
+| Apartments for rent | Gradient boosting | 1.1 MB | none, it was chosen anyway |
+| Villas for rent | Random forest | 7.5 MB | none |
+
+Half a point of typical error was judged a fair price for a model that loads in a second. Fewer or shallower trees would shrink the forests too, but they would lose their edge over gradient boosting.
 
 ### Combined rent model
 
@@ -142,12 +157,12 @@ The models are most accurate where data is plentiful. Cross-validation typical e
 
 | Segment | New Cairo | Next largest districts |
 |---|---|---|
-| Apartments for sale | 9.4% | Madinaty 9.6%, Mostakbal City 10.4%, New Capital City 11.6% |
-| Villas for sale | 11.6% | New Capital City 10.0%, Madinaty 12.3%, Mostakbal City 13.7% |
+| Apartments for sale | 10.0% | Madinaty 9.5%, Mostakbal City 10.5%, New Capital City 11.7% |
+| Villas for sale | 12.4% | New Capital City 10.8%, Madinaty 12.6%, Mostakbal City 13.9% |
 | Apartments for rent | 11.5% | Madinaty 11.4%, Katameya 13.3%, Maadi 27.8% |
 | Villas for rent | 12.8% | Katameya 14.2%, Madinaty 19.9% |
 
-Maadi rentals (27.8%) and Madinaty villa rentals (19.9%) are the weakest spots. Maadi has few listings per location and very mixed housing stock. Many Madinaty listings have only the district as their location.
+Maadi rentals (27.8%), Maadi apartment sales (18.8%) and Madinaty villa rentals (19.9%) are the weakest spots. Maadi has few listings per location and very mixed housing stock. Many Madinaty listings have only the district as their location.
 
 ### What the models rely on
 
@@ -155,8 +170,8 @@ The rise in typical error, in points, when each input is shuffled on the test li
 
 | Segment | Top inputs |
 |---|---|
-| Apartments for sale | location 25.2, area 2.8, payment option 2.8, size 2.7, ownership 1.4, finishing 1.2 |
-| Villas for sale | location 12.0, size 6.0, area 4.2, payment option 3.8, subtype 3.5, finishing 1.3 |
+| Apartments for sale | location 24.5, size 3.3, payment option 2.8, district 1.9, finishing 1.1, ownership 1.0 |
+| Villas for sale | location 11.8, size 6.6, payment option 3.4, subtype 3.3, area 1.6, district 1.3 |
 | Apartments for rent | location 23.1, furnished 9.8, size 7.8, area 1.4, district 1.4 |
 | Villas for rent | location 14.4, size 10.0, furnished 6.5, area 1.6, subtype 0.8 |
 
@@ -177,6 +192,7 @@ All settings are in the `models` section of `config.yaml`, plus `features.random
 | `models.excluded_columns` | Inputs left out per segment |
 | `models.combined_with` | Segments that also try a combined model |
 | `models.importance_repeats` | Shuffles per input for importance |
+| `models.max_model_mb` | Largest model file kept (50 MB) |
 
 ## Running
 

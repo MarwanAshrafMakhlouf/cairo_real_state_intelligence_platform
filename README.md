@@ -2,7 +2,7 @@
 
 > **Status:** In Development | **Last Updated:** December 2026
 
-An end-to-end data science application that brings transparency to Cairo's residential real estate market through web scraping, exploratory analysis, interactive visualizations and, in progress, machine learning price estimation and an overprice detector.
+An end-to-end data science application that brings transparency to Cairo's residential real estate market through web scraping, exploratory analysis, interactive visualizations, machine learning price estimation and an overprice check.
 
 [![Streamlit App it's live now](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://cairorealstateintellplatform.streamlit.app/)
 ![Python Version](https://img.shields.io/badge/python-3.9+-blue.svg)
@@ -17,6 +17,7 @@ An end-to-end data science application that brings transparency to Cairo's resid
 - [Installation](#installation)
 - [Project Structure](#project-structure)
 - [Data Pipeline](#data-pipeline)
+- [Price Models](#price-models)
 - [Key Insights](#key-insights)
 - [Tech Stack](#tech-stack)
 - [Development Roadmap](#development-roadmap)
@@ -34,7 +35,7 @@ The Cairo Real Estate Intelligence Platform addresses the opacity and inconsiste
 - **Market transparency** through district-level price benchmarking
 - **Interactive exploration** of 75k Cairo property listings
 - **Data-driven insights** into pricing patterns and market dynamics
-- **Valuation support** (in progress) through ML price estimates and an overprice check
+- **Valuation support** through ML price estimates and an overprice check
 
 **This is a portfolio project demonstrating end-to-end data science capabilities from data collection to deployment.**
 
@@ -62,8 +63,8 @@ Headline numbers for the selected segment (listings, median price, most active d
 ### Market Explorer
 Ten market questions, each answered with a chart and key insights: best value locations, size vs price per m², furnishing, property subtype, demand velocity, luxury concentration, amenities, mean vs median gap, bedroom count, and off-plan vs ready.
 
-### Price Estimator (coming soon)
-Price predictions from one model per market segment, with an overprice check that flags listings priced above similar listings.
+### Price Estimator
+Describe a unit (location, size, rooms, finishing and other details) and get the price similar listings ask, the range where about 80% of them are priced, and the inputs that move the estimate most. Enter an asking price to check whether it is above, in line with, or below similar listings.
 
 ### Market Chatbot (coming soon)
 An assistant that answers market questions by calling functions over the data and the price models.
@@ -96,7 +97,7 @@ uv run streamlit run main.py
 
 The app will open in your browser at `http://localhost:8501`.
 
-The app downloads the cleaned dataset from Hugging Face, so it needs a `.streamlit/secrets.toml` with the Hugging Face settings. The scraping and cleaning steps also need a `config.yaml`. Neither file is in the repository. See the [docs](#documentation) for how each step runs.
+The app downloads the cleaned dataset and the price models from Hugging Face, so it needs a `.streamlit/secrets.toml` with the Hugging Face settings. The scraping and cleaning steps also need a `config.yaml`. Neither file is in the repository. See the [docs](#documentation) for how each step runs.
 
 ---
 
@@ -110,9 +111,15 @@ cairo_real_state_intelligence_platform/
 │   ├── scraper.py           # Scrapes each listing page
 │   ├── cleaning.py          # Raw CSV -> cleaned parquet
 │   ├── features.py          # Builds the modeling tables per segment
+│   ├── evaluation.py        # Baseline and scoring (overall and per district)
+│   ├── train.py             # Tunes, compares and saves one model per segment
+│   ├── explain.py           # Input importance and per-listing explanations
+│   ├── price_range.py       # Range around each prediction
+│   ├── overprice.py         # Scores every listing against similar listings
+│   ├── upload.py            # Uploads models and scored listings to Hugging Face
 │   ├── utils.py             # Logger
 │   └── app/
-│       ├── data_loader.py   # Downloads data from Hugging Face
+│       ├── data_loader.py   # Downloads data and models from Hugging Face
 │       ├── filters.py       # Shared page filters
 │       ├── components/      # Reusable UI components
 │       ├── pages/           # Home, Overview, Explorer, Estimator, Chatbot
@@ -148,15 +155,26 @@ cairo_real_state_intelligence_platform/
  EDA notebook             features.py
  (price tiers)            (one table per segment)
        |                        |
+       |                        v
+       |                  train.py ----> one price model per segment
+       |                        |
+       |                        v
+       |                  price_range.py, overprice.py
+       |                  (ranges, scored listings)
+       |                        |
        v                        v
- Hugging Face  ---------> Streamlit app        price models (in progress)
+ Hugging Face <-----------------+  (upload.py)
+       |
+       v
+ Streamlit app
 ```
 
 1. **Link collection** - search pages for every property type and location are walked to collect listing links
 2. **Scraping** - each listing page is fetched and parsed into structured fields
 3. **Cleaning** - Arabic/English text handling, type fixes, imputation of floor level, finishing and rental frequency
 4. **Feature engineering** - one modeling table per segment, with a grouped train/test split
-5. **App** - the cleaned data is uploaded to Hugging Face, where the Streamlit app reads it
+5. **Price models** - one model per segment, a price range around each prediction, and every listing scored against similar listings
+6. **App** - the cleaned data and the models are uploaded to Hugging Face, where the Streamlit app reads them
 
 ### Data Sources
 - **Data is collected from publicly accessible real estate listing websites. All data scraped is publicly visible without authentication.**
@@ -171,6 +189,21 @@ cairo_real_state_intelligence_platform/
 - **Duplicate Rate:** 2.2%
 
 The listings mix Arabic and English, often in the same title, so every extraction step handles both languages. The full cleaning decisions are in [data_cleaning.md](docs/data_cleaning.md).
+
+---
+
+## Price Models
+
+One model per segment predicts the asking price per m², chosen from ridge, random forest and gradient boosting on grouped cross-validation, so near-identical listings never sit on both sides of a split. Each is compared with a simple baseline: the location's median price per m² times the size.
+
+| Segment | Model | Typical error | Baseline | Range (80% of listings) |
+|---|---|---|---|---|
+| Apartments for sale | Gradient boosting | 10.0% | 13.8% | 0.81x - 1.26x |
+| Villas for sale | Gradient boosting | 12.3% | 18.0% | 0.76x - 1.34x |
+| Apartments for rent | Gradient boosting | 12.7% | 21.4% | 0.77x - 1.31x |
+| Villas for rent | Random forest | 14.2% | 25.0% | 0.75x - 1.39x |
+
+Typical error is the median absolute percentage error on held-out test listings. A listing is "above similar listings" when its asking price is above the range; each listing is judged by a model that never trained on it. Details are in [price_models.md](docs/price_models.md) and [overprice_detector.md](docs/overprice_detector.md).
 
 ---
 
@@ -191,9 +224,9 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
 - **Pandas & NumPy** - Data manipulation
 - **Streamlit** - Interactive web application framework
 - **Plotly, Matplotlib & Seaborn** - Visualizations
-- **Scikit-learn** - Modeling (in progress)
+- **Scikit-learn** - Price models and explanations
 - **curl_cffi & Selenium** - Web scraping with anti-detection handling
-- **Hugging Face Hub** - Data hosting for the app
+- **Hugging Face Hub** - Data and model hosting for the app
 - **uv** - Python package management
 - **Jupyter** - Interactive analysis
 
@@ -208,11 +241,11 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
 - [x] Interactive Streamlit dashboard (Overview and Explorer)
 - [x] Deployment on Streamlit Cloud
 - [x] Feature engineering
+- [x] Price models, one per segment, with explanations
+- [x] Overprice detector
+- [x] Price Estimator page
 
 ### In Progress
-- [ ] Price models, one per segment, with SHAP explanations
-- [ ] Overprice detector
-- [ ] Price Estimator page
 - [ ] Market Chatbot
 
 ### Future
@@ -233,6 +266,11 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
   imputation, see [data_cleaning.md](docs/data_cleaning.md) for full methodology
 - **New Cairo Bias:** The dataset is heavily concentrated in New Cairo, so results may be weaker
   in districts with fewer listings
+
+### Model Limitations
+- **Asking prices:** The models learn what similar listings ask, so an estimate is an asking price, not a value.
+- **Unseen details:** The view from a specific unit, its condition or the building within a compound are not in the data.
+- **Weaker districts:** Errors are higher where listings are few or mixed, Maadi above all.
 
 ### Technical Limitations
 - **Real-time Data:** Manual scraping required for updates (no live API integration)
