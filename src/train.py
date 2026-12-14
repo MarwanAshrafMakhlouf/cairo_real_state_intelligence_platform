@@ -178,9 +178,9 @@ def tune_candidates(df: pd.DataFrame, segment: str, config: dict) -> dict:
         raise
 
 
-def compare_candidates(df: pd.DataFrame, segment: str, config: dict, params: dict) -> str:
+def compare_candidates(df: pd.DataFrame, segment: str, config: dict, params: dict) -> list:
     """
-    Score the baseline and every candidate on the segment and pick the best candidate by its
+    Score the baseline and every candidate on the segment and rank the candidates by their
     cross-validation typical error. The test set is scored too, but never used to choose.
 
     Args:
@@ -189,7 +189,7 @@ def compare_candidates(df: pd.DataFrame, segment: str, config: dict, params: dic
         config (dict): The configuration dictionary loaded from config.yaml
         params (dict): The tuned parameters for each candidate
     Returns:
-        str: The name of the best candidate
+        list: The candidate names, best first
     """
     try:
         results = {"baseline": evaluate(df, predict_baseline, "baseline", segment, config)}
@@ -203,9 +203,9 @@ def compare_candidates(df: pd.DataFrame, segment: str, config: dict, params: dic
         path = os.path.join(config["models"]["results_directory"], f"{segment}_comparison.csv")
         comparison.to_csv(path)
 
-        best = comparison.drop(index="baseline")["cv_typical_error"].astype(float).idxmin()
-        logger.info(f"{segment}: best candidate is {best}\n{comparison.to_string()}")
-        return best
+        ranking = comparison.drop(index="baseline")["cv_typical_error"].astype(float).sort_values().index.tolist()
+        logger.info(f"{segment}: candidates ranked {ranking}\n{comparison.to_string()}")
+        return ranking
     except Exception as e:
         logger.error(f"Failed to compare candidates on {segment}: {e}")
         raise
@@ -258,9 +258,11 @@ def compare_combined(df: pd.DataFrame, segment: str, name: str, params: dict, co
         raise
 
 
-def save_model(df: pd.DataFrame, segment: str, name: str, params: dict, config: dict) -> None:
+def save_model(df: pd.DataFrame, segment: str, name: str, params: dict, config: dict) -> bool:
     """
-    Fit the chosen candidate on all train rows and save it, with the column lists it was trained on.
+    Fit a candidate on all train rows and save it, compressed, with the column lists it was
+    trained on. A model larger than models.max_model_mb is not kept: the app has to download
+    and hold all four models in memory on a small server.
 
     Args:
         df (pd.DataFrame): The segment's listings
@@ -268,6 +270,8 @@ def save_model(df: pd.DataFrame, segment: str, name: str, params: dict, config: 
         name (str): The chosen candidate
         params (dict): Its tuned parameters
         config (dict): The configuration dictionary loaded from config.yaml
+    Returns:
+        bool: True if the model was small enough and saved
     """
     directory = config["models"]["models_directory"]
     try:
@@ -280,8 +284,15 @@ def save_model(df: pd.DataFrame, segment: str, name: str, params: dict, config: 
         columns = {key: config["models"][key] for key in
                    ["numeric_columns", "flag_columns", "category_columns", "target_encoded_columns"]}
         columns["amenity_columns"] = config["data_source"]["real_estate_website"]["features_list"]
-        joblib.dump({"name": name, "params": params, "columns": columns, "model": model}, path)
-        logger.info(f"Saved {segment} {name} model, fitted on {len(train)} rows, to '{path}'")
+        joblib.dump({"name": name, "params": params, "columns": columns, "model": model}, path, compress=3)
+
+        size_mb = os.path.getsize(path) / 1024 ** 2
+        if size_mb > config["models"]["max_model_mb"]:
+            os.remove(path)
+            logger.warning(f"{segment} {name} model is {size_mb:.0f} MB, over the limit, not kept")
+            return False
+        logger.info(f"Saved {segment} {name} model ({size_mb:.1f} MB), fitted on {len(train)} rows, to '{path}'")
+        return True
     except Exception as e:
         logger.error(f"Failed to save {segment} model: {e}")
         raise
@@ -303,17 +314,22 @@ def main(segment: str):
 
     params = tune_candidates(df, segment, config)
 
-    best = compare_candidates(df, segment, config, params)
+    ranking = compare_candidates(df, segment, config, params)
+    own = pd.read_csv(os.path.join(config["models"]["results_directory"], f"{segment}_comparison.csv"), index_col=0)
 
-    if segment in config["models"].get("combined_with", {}):
-        combined, combined_config, scores = compare_combined(df, segment, best, params[best], config)
-        own = pd.read_csv(os.path.join(config["models"]["results_directory"], f"{segment}_comparison.csv"), index_col=0)
-        # chosen on cross-validation, like the candidates; the test score is only reported
-        if scores["cv"]["typical_error"] < own.loc[best, "cv_typical_error"]:
-            logger.info(f"{segment}: the combined model is better, saving it")
-            df, config = combined, combined_config
-
-    save_model(df, segment, best, params[best], config)
+    # the best candidate that is small enough to deploy
+    for name in ranking:
+        model_df, model_config = df, config
+        if segment in config["models"].get("combined_with", {}):
+            combined, combined_config, scores = compare_combined(df, segment, name, params[name], config)
+            # chosen on cross-validation, like the candidates; the test score is only reported
+            if scores["cv"]["typical_error"] < own.loc[name, "cv_typical_error"]:
+                logger.info(f"{segment}: the combined {name} model is better, using it")
+                model_df, model_config = combined, combined_config
+        if save_model(model_df, segment, name, params[name], model_config):
+            break
+    else:
+        raise ValueError(f"No {segment} candidate fits within {config['models']['max_model_mb']} MB")
 
     logger.info(f"Training for {segment} completed successfully")
 
