@@ -71,6 +71,12 @@ with col_filter:
     bathrooms = st.number_input("Bathrooms", min_value=1, max_value=10,
                                 value=int(location_df["bathrooms"].median()))
 
+    # optional: a seller or buyer can check a price they have in mind
+    st.markdown("**Asking price (optional)**")
+    asking_price = st.number_input("Asking price (EGP)", min_value=0,
+                                   step=1000 if selected_transaction == "Rent" else 100000,
+                                   help="Leave at 0 to only see the estimate. Rent is per month.")
+
     # the two most important details are always shown, the rest start at the typical listing
     categories = {}
     for column in ["property_subtype", "finishing"]:
@@ -131,6 +137,21 @@ with col_main:
         st.markdown(f"### {len(location_df):,}")
         st.markdown(f"**For {selected_transaction.lower()}**")
 
+    # the overprice check: the range is where 8 in 10 similar listings sit, so a price above it
+    # is high for what the listing offers. Prices are asking prices, hence "listings", not "sales"
+    if asking_price > 0:
+        difference = (asking_price / estimate["predicted"] - 1) * 100
+        asking_text = format_price(asking_price, selected_transaction)
+        if asking_price > estimate["high"]:
+            st.warning(f"**{asking_text} is above similar listings.** It is {difference:.0f}% over the estimate "
+                       f"and above the range where {coverage:.0%} of similar listings are priced.")
+        elif asking_price < estimate["low"]:
+            st.info(f"**{asking_text} is below similar listings.** It is {abs(difference):.0f}% under the estimate. "
+                    f"Check that the details are right, or it may be a good deal.")
+        else:
+            st.success(f"**{asking_text} is in line with similar listings**, "
+                       f"{abs(difference):.0f}% {'over' if difference > 0 else 'under'} the estimate.")
+
     st.divider()
     hist_chart, drivers_chart = st.columns(2)
 
@@ -156,6 +177,9 @@ with col_main:
                           annotation_text="typical range", annotation_position="top left")
             fig.add_vline(x=estimate["predicted"] / size, line_dash="dash", line_color="green",
                           annotation_text="estimate")
+            if asking_price > 0:
+                fig.add_vline(x=asking_price / size, line_color="firebrick", annotation_text="asking price",
+                              annotation_position="bottom right")
             fig.update_layout(yaxis_title="Listings", title_subtitle_text=f"{len(similar_df):,} listings in {similar_label}")
             st.plotly_chart(fig, use_container_width=True)
 
@@ -201,6 +225,11 @@ with col_main:
     if not lowers.empty:
         top = lowers.sort_values("effect").iloc[0]
         insights.append(f"**{top['input']}** takes away the most: {top['effect']:.0f}% per m².")
+    # every listing was scored by a model that never saw it, so this share is a fair one
+    above_share = location_df["above_range"].mean()
+    insights.append(f"In {selected_location}, **{above_share:.0%}** of listed {selected_type.lower()}s "
+                    f"are priced above similar listings, against "
+                    f"{segment_df['above_range'].mean():.0%} across all {selected_type.lower()}s for {selected_transaction.lower()}.")
     insights.append("Prices on the site are asking prices, so the estimate is what similar listings ask, "
                     "not what they sell for.")
     for insight in insights:
