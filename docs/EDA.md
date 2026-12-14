@@ -160,6 +160,63 @@ Model architecture: four separate models split by property_type and sale_or_rent
 
 ---
 
+## Market Insights
+
+These are the headline market findings, moved here from the README. They come from the EDA notebook and the Market Explorer questions in the app.
+
+**1. District Price Hierarchy**
+
+- Madinaty commands the highest sale prices at 68,919 EGP/sqm, 18% above the Cairo median
+- Obour City offers the lowest at 25,000 EGP/sqm, 57% below the Cairo median
+- The spread between the most and least expensive districts is 2.75x
+
+**2. Furnished vs Unfurnished (rentals)**
+
+- Furnished rentals command an 83% premium over unfurnished, at 389 vs 212 EGP/sqm per month
+- This is the strongest amenity finding, nearly double the price per sqm just for furnishing
+- 9,012 furnished vs 6,739 unfurnished listings give enough data on both sides to trust it
+
+**3. Luxury Concentration**
+
+- Katameya has the highest luxury concentration at 9.5% of listings
+- Maadi is second at 7.8%, New Cairo third at 6.6%
+- New developments like Mostakbal City and New Capital City have almost no luxury listings, at 0.4% and below, confirming they are volume markets, not premium markets
+
+**4. Rental Market Structure**
+
+- Monthly rentals dominate the Cairo rental market, accounting for the vast majority of listings
+- Daily rentals are a small and distinct segment (only ~283 out of 14k rental listings), concentrated in furnished units outside compound areas
+- Monthly rental median price: ~50k EGP for apartments, ~115k EGP for villas
+- Daily rental median price: ~15k EGP for villas, a completely separate price range
+
+**5. Compound Rental Norms**
+
+- Deposit and insurance requirements are concentrated in New Cairo and Madinaty (63% of all cases)
+- This reflects professionally managed compound rentals, not a city-wide standard
+- Landlords listing in these areas are expected to include deposit and insurance terms
+
+**6. Off-Plan vs Ready Properties**
+
+- 23.1% of listings are off-plan, 76.9% are ready
+- Off-plan properties list at 5.9% below ready units on average
+- In growth districts like Mostakbal City, off-plan commands a 42% premium over ready, as investors pay for future delivery in high-demand areas
+
+**7. Pricing Anomalies**
+
+- 30.6% of sale listings are priced more than 25% above their district median
+- 24.2% are priced more than 25% below, representing potential value opportunities
+- Overpricing is more common in villas (10,138 listings) than apartments (7,584)
+- New Cairo concentrates the most anomalies on both ends, as its size and diversity create the widest price spread of any district
+
+**8. Size vs Value Relationship**
+
+- Smallest units (under 50 sqm) command the highest price per sqm at 86,333 EGP/sqm
+- Best value range is 101-200 sqm, where price per sqm drops to ~51,000
+- Large properties above 300 sqm rise again to 70,000-82,000 EGP/sqm, reflecting the luxury villa segment
+- The U-shaped relationship means mid-size properties offer the best value per sqm in Cairo's sale market
+
+---
+
 ## Summary of Key Findings
 
 The dataset contains 74,789 listings split across four segments, each with distinct pricing behavior that justifies the planned four-model architecture.
