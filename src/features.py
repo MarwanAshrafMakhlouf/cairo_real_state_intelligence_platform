@@ -1,8 +1,12 @@
 import os
 import re
 
+import numpy as np
 import pandas as pd
 import yaml
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from sklearn.model_selection import GroupKFold
 
 from src.utils import get_logger
 
@@ -142,6 +146,135 @@ def recover_phases(df: pd.DataFrame) -> pd.DataFrame:
         raise
 
 
+def drop_reposts(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    # the same unit posted again with the same price and title adds nothing but weight
+    try:
+        reposts = df["title"].notna() & df.duplicated(config["features"]["unit_key"] + ["price", "title"])
+        df = df[~reposts]
+        logger.info(f"Dropped {reposts.sum()} exact reposts")
+        return df
+    except Exception as e:
+        logger.error(f"Failed to drop reposts: {e}")
+        raise
+
+
+def add_group_id(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """
+    Give near-identical listings the same group_id, so they never end up on both sides of a split.
+
+    Two listings are linked when they describe the same kind of unit (unit_key) and share
+    either the price or the title. Links chain: if A shares a price with B and B shares a
+    title with C, all three form one group. The groups are the connected components of a
+    graph between listings and the (unit, price) and (unit, title) keys they carry.
+
+    Args:
+        df (pd.DataFrame): The listings
+        config (dict): The configuration dictionary loaded from config.yaml
+    Returns:
+        pd.DataFrame: The listings with a group_id column
+    """
+    try:
+        df = df.reset_index(drop=True)
+        n_listings = len(df)
+        unit_key = config["features"]["unit_key"]
+
+        listing_rows, key_ids, n_keys = [], [], 0
+        for column in ["price", "title"]:
+            ids = df.groupby(unit_key + [column], dropna=False).ngroup().to_numpy()
+            has_value = df[column].notna().to_numpy()
+            listing_rows.append(np.flatnonzero(has_value))
+            key_ids.append(ids[has_value] + n_keys)
+            n_keys += ids.max() + 1
+        listing_rows = np.concatenate(listing_rows)
+        key_ids = np.concatenate(key_ids)
+
+        # nodes 0..n_listings-1 are listings, the rest are keys
+        size = n_listings + n_keys
+        graph = coo_matrix((np.ones(len(listing_rows)), (listing_rows, key_ids + n_listings)), shape=(size, size))
+        labels = connected_components(graph, directed=False)[1][:n_listings]
+        df["group_id"] = pd.factorize(labels)[0]
+
+        logger.info(f"Linked {n_listings} listings into {df['group_id'].nunique()} groups")
+        return df
+    except Exception as e:
+        logger.error(f"Failed to add group ids: {e}")
+        raise
+
+
+def add_split(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """
+    Split each segment into train and test (1 of n_folds groups for test), and the train rows
+    into n_folds cross-validation folds. A group never crosses a boundary.
+
+    Args:
+        df (pd.DataFrame): The listings with a group_id column
+        config (dict): The configuration dictionary loaded from config.yaml
+    Returns:
+        pd.DataFrame: The listings with a split column ("train"/"test") and a fold column (-1 for test)
+    """
+    try:
+        n_folds = config["features"]["n_folds"]
+        seed = config["features"]["random_seed"]
+        df = df.reset_index(drop=True)
+        df["split"] = "train"
+        df["fold"] = -1
+
+        for _, segment in df.groupby(["property_type", "sale_or_rent"]):
+            groups = segment["group_id"].to_numpy()
+            splitter = GroupKFold(n_folds, shuffle=True, random_state=seed)
+            train, test = next(splitter.split(segment, groups=groups))
+            df.loc[segment.index[test], "split"] = "test"
+
+            train_index = segment.index[train]
+            for fold, (_, valid) in enumerate(splitter.split(train_index, groups=groups[train])):
+                df.loc[train_index[valid], "fold"] = fold
+
+        logger.info(f"Split into {(df['split'] == 'train').sum()} train and {(df['split'] == 'test').sum()} test rows")
+        return df
+    except Exception as e:
+        logger.error(f"Failed to split train and test: {e}")
+        raise
+
+
+def flag_price_outliers(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """
+    Flag prices per m2 that are implausible for their location, to be excluded when training.
+
+    The comparison is with the location's median price per m2 within the same segment, so
+    places that are genuinely expensive keep their listings. Medians come from train rows only,
+    falling back to the district and then the whole segment when a location has too few rows.
+
+    Args:
+        df (pd.DataFrame): The listings with a split column
+        config (dict): The configuration dictionary loaded from config.yaml
+    Returns:
+        pd.DataFrame: The listings with an is_price_outlier column
+    """
+    try:
+        min_rows = config["features"]["min_location_rows"]
+        ratio_limit = config["features"]["outlier_ratio"]
+        df["is_price_outlier"] = False
+
+        for _, segment in df.groupby(["property_type", "sale_or_rent"]):
+            per_m2 = segment["price"].astype(float) / segment["area (m²)"]
+            is_train = segment["split"] == "train"
+            typical = pd.Series(np.nan, index=segment.index)
+            for level in ["location", "district"]:
+                stats = per_m2[is_train].groupby(segment.loc[is_train, level]).agg(["median", "size"])
+                medians = stats.loc[stats["size"] >= min_rows, "median"]
+                typical = typical.fillna(segment[level].map(medians).astype(float))
+            typical = typical.fillna(per_m2[is_train].median())
+
+            ratio = per_m2 / typical
+            df.loc[segment.index, "is_price_outlier"] = (ratio > ratio_limit) | (ratio < 1 / ratio_limit)
+
+        logger.info(f"Flagged {df['is_price_outlier'].sum()} price outliers")
+        return df
+    except Exception as e:
+        logger.error(f"Failed to flag price outliers: {e}")
+        raise
+
+
 def save_segments(df: pd.DataFrame, config: dict) -> None:
     """
     Save one table per segment (property type x sale or rent), as the four segments
@@ -160,7 +293,9 @@ def save_segments(df: pd.DataFrame, config: dict) -> None:
             segment["level_clean"] = segment["level_clean"].astype("string")
             path = os.path.join(directory, f"{property_type}_{transaction}.parquet")
             segment.to_parquet(path, index=False)
-            logger.info(f"Saved {len(segment)} rows to '{path}'")
+            logger.info(
+                f"Saved {len(segment)} rows to '{path}' — {segment['group_id'].nunique()} groups, "
+                f"{(segment['split'] == 'test').sum()} test, {segment['is_price_outlier'].sum()} price outliers")
     except Exception as e:
         logger.error(f"Failed to save segments to '{directory}': {e}")
         raise
@@ -187,6 +322,11 @@ def main():
     df = recover_phases(df)
     # a null neighborhood usually means the area is already the compound
     df["location"] = df["neighborhood"].fillna(df["area"]).fillna(df["district"])
+
+    df = drop_reposts(df, config)
+    df = add_group_id(df, config)
+    df = add_split(df, config)
+    df = flag_price_outliers(df, config)
 
     save_segments(df, config)
 
