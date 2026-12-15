@@ -6,12 +6,12 @@ from src.price_range import predict_range
 
 def filter_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, place: str = None,
                     bedrooms: int = None, min_size: float = None, max_size: float = None,
-                    min_price: float = None, max_price: float = None) -> pd.DataFrame:
+                    min_price: float = None, max_price: float = None, in_compound: bool = None) -> pd.DataFrame:
     """
     Select the listings of one segment that match the given filters.
 
-    The place comes from a chat message, so it is matched loosely: any listing whose
-    district, area or location contains it, ignoring case. Price outliers are left out,
+    The place comes from a chat message, so it is matched loosely, ignoring case: listings
+    whose district, area or location is exactly that name, or else any that contain it. Price outliers are left out,
     as their prices are implausible for their location.
 
     Args:
@@ -22,6 +22,7 @@ def filter_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
         bedrooms (int): Exact number of bedrooms
         min_size, max_size (float): Size range in m²
         min_price, max_price (float): Price range in EGP (rent per month)
+        in_compound (bool): Only listings inside (True) or outside (False) compounds and gated cities
     Returns:
         pd.DataFrame: The matching listings
     """
@@ -29,10 +30,14 @@ def filter_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
                   & ~df["is_price_outlier"]]
     if place:
         place = place.strip().lower()
-        matches = pd.Series(False, index=listings.index)
+        # an exact name wins, so "Maadi" is Maadi, not also Zahraa Al Maadi or Maadi View in Shorouk
+        exact = pd.Series(False, index=listings.index)
+        partial = pd.Series(False, index=listings.index)
         for column in ["district", "area", "location"]:
-            matches |= listings[column].str.lower().str.contains(place, regex=False).fillna(False)
-        listings = listings[matches]
+            names = listings[column].str.lower()
+            exact |= (names == place).fillna(False)
+            partial |= names.str.contains(place, regex=False).fillna(False)
+        listings = listings[exact] if exact.any() else listings[partial]
     if bedrooms is not None:
         listings = listings[listings["bedrooms"] == bedrooms]
     if min_size is not None:
@@ -43,24 +48,27 @@ def filter_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
         listings = listings[listings["price"] >= min_price]
     if max_price is not None:
         listings = listings[listings["price"] <= max_price]
+    if in_compound is not None:
+        listings = listings[listings["is_compound"] == in_compound]
     return listings
 
 
 def market_stats(df: pd.DataFrame, property_type: str, sale_or_rent: str, place: str = None,
                  bedrooms: int = None, min_size: float = None, max_size: float = None,
-                 group_by: str = None, sort_groups_by: str = "listings") -> dict:
+                 group_by: str = None, sort_groups_by: str = "listings", in_compound: bool = None) -> dict:
     """
     Summarize asking prices for a segment, optionally broken down by one column.
 
     Args:
         df (pd.DataFrame): The scored listings
-        property_type, sale_or_rent, place, bedrooms, min_size, max_size: As in filter_listings
+        property_type, sale_or_rent, place, bedrooms, min_size, max_size, in_compound: As in filter_listings
         group_by (str): district, location, bedrooms, property_subtype, finishing or furnished
         sort_groups_by (str): listings (most first), cheapest or most_expensive (by median price per m²)
     Returns:
         dict: Counts and median prices, with up to 10 groups when grouped
     """
-    listings = filter_listings(df, property_type, sale_or_rent, place, bedrooms, min_size, max_size)
+    listings = filter_listings(df, property_type, sale_or_rent, place, bedrooms, min_size, max_size,
+                               in_compound=in_compound)
     if listings.empty:
         return {"error": "No listings match these filters. Try a broader place name or fewer filters."}
     listings = listings.assign(price_per_m2=listings["price"] / listings["area (m²)"])
@@ -102,7 +110,7 @@ def market_stats(df: pd.DataFrame, property_type: str, sale_or_rent: str, place:
 def search_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, place: str = None,
                     bedrooms: int = None, min_size: float = None, max_size: float = None,
                     min_price: float = None, max_price: float = None,
-                    sort_by: str = "best_value", limit: int = 5) -> dict:
+                    sort_by: str = "best_value", limit: int = 5, in_compound: bool = None) -> dict:
     """
     Find listings that match the filters.
 
@@ -111,7 +119,7 @@ def search_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
 
     Args:
         df (pd.DataFrame): The scored listings
-        property_type, sale_or_rent, place, bedrooms, min_size, max_size, min_price, max_price:
+        property_type, sale_or_rent, place, bedrooms, min_size, max_size, min_price, max_price, in_compound:
             As in filter_listings
         sort_by (str): best_value, cheapest, largest or newest
         limit (int): Number of listings to return, at most 10
@@ -119,7 +127,7 @@ def search_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
         dict: The number of matches and the top listings
     """
     listings = filter_listings(df, property_type, sale_or_rent, place, bedrooms,
-                               min_size, max_size, min_price, max_price)
+                               min_size, max_size, min_price, max_price, in_compound)
     if listings.empty:
         return {"error": "No listings match these filters. Try a broader place name or fewer filters."}
 
@@ -141,6 +149,7 @@ def search_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
             "location": listing["location"],
             "district": listing["district"],
             "subtype": listing["property_subtype"],
+            "in_compound": bool(listing["is_compound"]),
             "size_m2": round(listing["area (m²)"]),
             "bedrooms": None if pd.isna(listing["bedrooms"]) else int(listing["bedrooms"]),
             "price": round(listing["price"]),
@@ -154,6 +163,98 @@ def search_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
             "listing_date": str(listing["listing_date"].date()) if pd.notna(listing["listing_date"]) else None,
         })
     return {"matches": len(listings), "sorted_by": sort_by, "listings": results}
+
+
+def summarize_prices(listings: pd.DataFrame) -> dict:
+    """
+    Median and middle half of the asking prices of some listings, with the median per m².
+    """
+    return {
+        "listings": len(listings),
+        "median_price": round(listings["price"].median()),
+        "middle_half_of_listings": [round(listings["price"].quantile(0.25)), round(listings["price"].quantile(0.75))],
+        "median_price_per_m2": round((listings["price"] / listings["area (m²)"]).median()),
+    }
+
+
+def area_summary(df: pd.DataFrame, property_type: str, sale_or_rent: str, place: str = None,
+                 bedrooms: int = None) -> dict:
+    """
+    A detailed picture of asking prices in an area, as one median hides most of it: 5th
+    Settlement rents run from 25K outside compounds to 70K inside them.
+
+    Groups with fewer than 5 listings are left out, as their medians are unstable.
+
+    Args:
+        df (pd.DataFrame): The scored listings
+        property_type, sale_or_rent, place, bedrooms: As in filter_listings
+    Returns:
+        dict: The overall range, prices inside and outside compounds, by furnishing (rent) or
+        completion status (sale), by bedrooms, the most listed compounds, and notes on the data
+    """
+    listings = filter_listings(df, property_type, sale_or_rent, place, bedrooms)
+    if listings.empty:
+        return {"error": "No listings match these filters. Try a broader place name or fewer filters."}
+
+    summary = {
+        "segment": f"{property_type} for {sale_or_rent}",
+        "place": place or "all of Cairo",
+        "price_unit": "EGP per month" if sale_or_rent == "rent" else "EGP",
+        "overall": {**summarize_prices(listings),
+                    "low_end_10th_percentile": round(listings["price"].quantile(0.1)),
+                    "high_end_90th_percentile": round(listings["price"].quantile(0.9)),
+                    "median_size_m2": round(listings["area (m²)"].median())},
+    }
+    # rents split most by furnishing, sales by whether the unit is built yet
+    split_columns = {"inside_or_outside_compounds": "is_compound",
+                     "by_furnishing" if sale_or_rent == "rent" else "by_completion_status":
+                         "furnished" if sale_or_rent == "rent" else "completion status"}
+    if bedrooms is None:
+        split_columns["by_bedrooms"] = "bedrooms"
+    for name, column in split_columns.items():
+        groups = {}
+        for value, group in listings.groupby(column):
+            if len(group) >= 5:
+                if column == "is_compound":
+                    value = "inside compounds" if value else "outside compounds"
+                groups[str(value)] = summarize_prices(group)
+        if groups:
+            summary[name] = groups
+
+    compounds = listings[listings["is_compound"]]["location"].value_counts()
+    compounds = compounds[compounds >= 5].head(5)
+    if len(compounds) > 1:
+        summary["most_listed_compounds"] = {location: summarize_prices(listings[listings["location"] == location])
+                                            for location in compounds.index}
+
+    # the model tends to shorten a summary to one number, so the main points come as sentences it repeats
+    unit = " a month" if sale_or_rent == "rent" else ""
+    short = lambda price: f"{price / 1e6:.1f}M" if price >= 1e6 else f"{price / 1e3:.0f}K"
+    overall = summary["overall"]
+    key_points = [f"Median {short(overall['median_price'])}{unit}; half of the {overall['listings']:,} listings ask "
+                  f"between {short(overall['middle_half_of_listings'][0])} and {short(overall['middle_half_of_listings'][1])}, "
+                  f"from {short(overall['low_end_10th_percentile'])} at the low end to "
+                  f"{short(overall['high_end_90th_percentile'])} at the high end"]
+    for name in ["inside_or_outside_compounds", "by_furnishing", "by_completion_status", "by_bedrooms"]:
+        if name in summary:
+            label = {"by_furnishing": "furnished ", "by_bedrooms": "bedrooms "}.get(name, "")
+            parts = [f"{label}{value}: {short(group['median_price'])} ({group['listings']:,} listings)"
+                     for value, group in summary[name].items()]
+            key_points.append(f"{name.replace('_', ' ').capitalize()}: " + "; ".join(parts))
+    if "most_listed_compounds" in summary:
+        key_points.append("Most listed compounds: " + "; ".join(
+            f"{location} {short(group['median_price'])}" for location, group in summary["most_listed_compounds"].items()))
+
+    notes = []
+    compound_share = listings["is_compound"].mean()
+    if compound_share > 0.7:
+        notes.append(f"{compound_share:.0%} of these listings are in compounds or gated cities, so the overall "
+                     f"median leans towards compound prices")
+    outside = (~listings["is_compound"]).sum()
+    if 0 < outside < 30:
+        notes.append(f"Only {outside} listings are outside compounds, so their prices are a rough guide")
+    summary["key_points"] = key_points + notes
+    return summary
 
 
 def estimate_price(df: pd.DataFrame, price_model: dict, property_type: str, sale_or_rent: str, place: str,

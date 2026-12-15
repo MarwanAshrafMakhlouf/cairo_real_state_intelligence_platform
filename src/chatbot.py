@@ -11,7 +11,7 @@ import yaml
 import joblib
 
 from src.doc_search import build_doc_index, search_docs
-from src.market_tools import estimate_price, market_stats, search_listings
+from src.market_tools import area_summary, estimate_price, market_stats, search_listings
 from src.utils import get_logger
 
 logger = get_logger("chatbot")
@@ -38,7 +38,14 @@ listings ask, the range, and the verdict on the asking price, and mention which 
 Pass only the details the user gave; the function fills in the rest from what is typical.
 - For questions about how the project works (data collection, cleaning, features, models, accuracy, the \
 overprice check), call search_docs with an English query, answer from the sections it returns, and name the doc.
-- Answer in the language of the question (Arabic or English), briefly, with the key numbers."""
+- For a general question about prices or rents in an area ("how much is rent in 5th Settlement?"), call \
+area_summary and answer with every one of its key_points as a bullet, never a single number. Prices are \
+medians; "middle half" means the 25th to 75th percentile, not 80% of listings. If asked for the mean or \
+average, say you give the median, as a few extreme listings would pull a mean up.
+- Use market_stats to compare or rank places (e.g. the cheapest compounds), and in_compound to look only \
+inside or outside compounds. Rehab City and Madinaty count as compounds (gated cities).
+- Answer in the language of the question (Arabic or English), with the key numbers, using short bullet points \
+for detailed answers."""
 
 # the filters shared by both market functions, in the JSON schema the API expects
 LISTING_FILTERS = {
@@ -48,9 +55,30 @@ LISTING_FILTERS = {
     "bedrooms": {"type": "integer"},
     "min_size": {"type": "number", "description": "Minimum size in m²"},
     "max_size": {"type": "number", "description": "Maximum size in m²"},
+    "in_compound": {"type": "boolean",
+                    "description": "true for only listings inside compounds and gated cities, false for only outside"},
 }
 
 TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "area_summary",
+            "description": "Detailed asking prices in an area: the typical range and low and high ends, prices "
+                           "inside vs outside compounds, by furnishing (rent) or completion status (sale), by "
+                           "bedrooms, and the most listed compounds. Use for general questions about an area.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "property_type": LISTING_FILTERS["property_type"],
+                    "sale_or_rent": LISTING_FILTERS["sale_or_rent"],
+                    "place": LISTING_FILTERS["place"],
+                    "bedrooms": LISTING_FILTERS["bedrooms"],
+                },
+                "required": ["property_type", "sale_or_rent"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -182,6 +210,8 @@ def run_tool(name: str, arguments: dict, listings: pd.DataFrame, price_models: d
     can correct its call instead of the chat failing.
     """
     try:
+        if name == "area_summary":
+            return area_summary(listings, **arguments)
         if name == "market_stats":
             return market_stats(listings, **arguments)
         if name == "search_listings":
