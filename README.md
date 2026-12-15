@@ -76,7 +76,7 @@ Ask about prices, compounds and listings in Arabic or English, get an estimate f
 ## Installation
 
 ### Prerequisites
-- Python 3.9
+- Python 3.9 to 3.12
 - [uv](https://github.com/astral-sh/uv) package manager
 
 ### Quick Start
