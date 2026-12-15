@@ -74,7 +74,7 @@ Columns added to each listing:
 
 **Key Functions**:
 - `list_model_files()` - Collects each segment's model, range and typical listing, and the scored listings, failing if any is missing
-- `upload_files()` - Uploads them in one commit to the `models/` folder of the Hugging Face dataset repository the app reads from. The token comes from `.streamlit/secrets.toml` and must have write access
+- `upload_files()` - Uploads them in one commit to the `models/` folder of the Hugging Face dataset repository the app reads from. The token is `HF_WRITE_TOKEN` in `.streamlit/secrets.toml`, separate from the read-only token the app uses
 
 ### Estimator page
 
@@ -143,7 +143,7 @@ Listings flagged `is_urgent` (a quick sale or "below market" in the title) are l
 From the repository root, after training the four models:
 1. `uv run python -m src.price_range` (refits each model five times, a few minutes)
 2. `uv run python -m src.overprice`
-3. `uv run python -m src.upload` (needs a write token)
+3. `uv run python -m src.upload` (needs a write token). If the upload stalls, set `HF_HUB_DISABLE_XET=1` to send the files over plain LFS
 
 ## Code References
 
