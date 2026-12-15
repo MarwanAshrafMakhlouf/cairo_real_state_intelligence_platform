@@ -277,6 +277,30 @@ def extract_title_flags(df: pd.DataFrame, config: dict) -> pd.DataFrame:
         raise
 
 
+def flag_compounds(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """
+    Flag listings inside a compound or gated city. Only 44% of listings have "Compound" in
+    their location name (Sarai, Sodic East, Rehab City don't), so the rule is the other way
+    round: a hand-checked list of open neighborhoods in config.yaml, and every other location
+    is a compound.
+
+    Args:
+        df (pd.DataFrame): The listings, with location
+        config (dict): The configuration dictionary loaded from config.yaml
+    Returns:
+        pd.DataFrame: The listings with is_compound
+    """
+    try:
+        open_locations = config["features"]["open_locations"]
+        df["is_compound"] = ~df["location"].isin(open_locations)
+        logger.info(f"Flagged {df['is_compound'].sum()} listings in compounds, "
+                    f"{(~df['is_compound']).sum()} outside")
+        return df
+    except Exception as e:
+        logger.error(f"Failed to flag compounds: {e}")
+        raise
+
+
 def drop_reposts(df: pd.DataFrame, config: dict) -> pd.DataFrame:
     # the same unit posted again with the same price and title adds nothing but weight
     try:
@@ -453,6 +477,7 @@ def main():
     df = recover_phases(df)
     # a null neighborhood usually means the area is already the compound
     df["location"] = df["neighborhood"].fillna(df["area"]).fillna(df["district"])
+    df = flag_compounds(df, config)
 
     df = extract_finishing(df)
     df = extract_view(df, config)
