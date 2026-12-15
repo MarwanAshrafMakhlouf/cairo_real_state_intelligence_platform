@@ -1,3 +1,4 @@
+import glob
 import json
 import sys
 import time
@@ -9,6 +10,7 @@ import yaml
 
 import joblib
 
+from src.doc_search import build_doc_index, search_docs
 from src.market_tools import estimate_price, market_stats, search_listings
 from src.utils import get_logger
 
@@ -34,6 +36,8 @@ similar listings (0.1 is normal), not whether the place is expensive. Mention it
 - To price a unit or check whether an asking price is fair, call estimate_price. Report what similar \
 listings ask, the range, and the verdict on the asking price, and mention which details you assumed. \
 Pass only the details the user gave; the function fills in the rest from what is typical.
+- For questions about how the project works (data collection, cleaning, features, models, accuracy, the \
+overprice check), call search_docs with an English query, answer from the sections it returns, and name the doc.
 - Answer in the language of the question (Arabic or English), briefly, with the key numbers."""
 
 # the filters shared by both market functions, in the JSON schema the API expects
@@ -116,6 +120,20 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_docs",
+            "description": "Search the project documentation: how the listings were scraped and cleaned, the "
+                           "features, how the price models were chosen and how accurate they are, and how the "
+                           "overprice check works.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "What to look up, in English"}},
+                "required": ["query"],
+            },
+        },
+    },
 ]
 # the model often sends null for an optional field it doesn't know, which the functions read as
 # "not given"; Groq rejects that unless the schema allows null
@@ -158,7 +176,7 @@ def call_llm(messages: list, api_key: str, model: str) -> dict:
     return response.json()["choices"][0]["message"]
 
 
-def run_tool(name: str, arguments: dict, listings: pd.DataFrame, price_models: dict) -> dict:
+def run_tool(name: str, arguments: dict, listings: pd.DataFrame, price_models: dict, doc_index: dict) -> dict:
     """
     Run the function the model asked for. Errors are returned to the model as text, so it
     can correct its call instead of the chat failing.
@@ -173,13 +191,15 @@ def run_tool(name: str, arguments: dict, listings: pd.DataFrame, price_models: d
             if segment not in price_models:
                 return {"error": f"No price model for {segment}."}
             return estimate_price(listings, price_models[segment], **arguments)
+        if name == "search_docs":
+            return search_docs(doc_index, arguments.get("query") or "")
         return {"error": f"Unknown function {name}."}
     except Exception as e:
         logger.error(f"Tool {name} failed with {arguments}: {e}")
         return {"error": f"The function failed: {e}"}
 
 
-def answer(question: str, history: list, listings: pd.DataFrame, price_models: dict, api_key: str,
+def answer(question: str, history: list, listings: pd.DataFrame, price_models: dict, doc_index: dict, api_key: str,
            model: str = "openai/gpt-oss-120b", max_rounds: int = 5) -> tuple:
     """
     Answer one question, letting the model call the market functions as often as it needs.
@@ -189,6 +209,7 @@ def answer(question: str, history: list, listings: pd.DataFrame, price_models: d
         history (list): Earlier user and assistant messages of the chat
         listings (pd.DataFrame): The scored listings the functions search
         price_models (dict): Each segment's model, config, price_range and reference, as the app loads them
+        doc_index (dict): The docs search index, from build_doc_index
         api_key (str): The Groq API key
         model (str): The Groq model id
         max_rounds (int): Most rounds of function calls before giving up
@@ -210,7 +231,7 @@ def answer(question: str, history: list, listings: pd.DataFrame, price_models: d
                 arguments = json.loads(tool_call["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 arguments = {}
-            result = run_tool(name, arguments, listings, price_models)
+            result = run_tool(name, arguments, listings, price_models, doc_index)
             logger.info(f"Called {name} with {arguments}")
             calls.append({"name": name, "arguments": arguments, "result": result})
             messages.append({"role": "tool", "tool_call_id": tool_call["id"],
@@ -241,7 +262,8 @@ if __name__ == "__main__":
             "price_range": price_range,
             "reference": reference,
         }
-    text, calls = answer(sys.argv[1], [], listings, price_models, secrets["GROQ_API_KEY"])
+    doc_index = build_doc_index(sorted(glob.glob("docs/*.md")) + ["README.md"])
+    text, calls = answer(sys.argv[1], [], listings, price_models, doc_index, secrets["GROQ_API_KEY"])
     for call in calls:
         print("called", call["name"], call["arguments"])
     print(text)
