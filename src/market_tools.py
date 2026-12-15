@@ -103,7 +103,13 @@ def market_stats(df: pd.DataFrame, property_type: str, sale_or_rent: str, place:
         else:
             groups = groups.sort_values("listings", ascending=False)
         groups = groups.head(10)
-        stats["groups"] = groups.round().astype(int).reset_index().astype({group_by: str}).to_dict("records")
+        groups = groups.round().astype(int).reset_index().astype({group_by: str})
+        if group_by == "location":
+            # so a ranking of places never passes an open neighborhood off as a compound
+            compound_locations = set(listings.loc[listings["is_compound"], "location"])
+            groups["type"] = ["compound" if location in compound_locations else "open neighborhood"
+                              for location in groups["location"]]
+        stats["groups"] = groups.to_dict("records")
     return stats
 
 
