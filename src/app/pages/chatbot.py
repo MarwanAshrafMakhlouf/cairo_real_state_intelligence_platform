@@ -2,7 +2,15 @@ import requests
 import streamlit as st
 
 from src.app.data_loader import load_doc_index, load_price_model, load_scored_listings
-from src.chatbot import answer
+from src.chatbot import answer, is_arabic
+
+def show_message(text: str):
+    # Arabic reads right to left; without it, lines that mix in a number or a name come out scrambled
+    if is_arabic(text):
+        st.markdown(f'<div dir="rtl" style="text-align: right">\n\n{text}\n\n</div>', unsafe_allow_html=True)
+    else:
+        st.markdown(text)
+
 
 st.subheader("Market Chatbot")
 st.markdown("Ask about prices, compounds and listings, get an estimate for a unit, "
@@ -39,11 +47,11 @@ if not messages and not question:
 
 for message in messages:
     with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+        show_message(message["content"])
 
 if question:
     with st.chat_message("user"):
-        st.markdown(question)
+        show_message(question)
     with st.chat_message("assistant"):
         with st.spinner("Looking at the listings..."):
             try:
@@ -55,7 +63,7 @@ if question:
                 reply = ("The language model service is busy or unreachable right now. "
                          "Please try again in a minute.")
         # the data behind the answer goes to logs/chatbot.log, not the page
-        st.markdown(reply)
+        show_message(reply)
     messages.append({"role": "user", "content": question})
     messages.append({"role": "assistant", "content": reply})
 

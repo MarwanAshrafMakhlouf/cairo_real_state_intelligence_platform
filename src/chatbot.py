@@ -1,5 +1,6 @@
 import glob
 import json
+import re
 import sys
 import time
 
@@ -18,6 +19,9 @@ logger = get_logger("chatbot")
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
+# when each model over its daily limit can be tried again, so a question doesn't wait on it first
+limited_until = {}
+
 SYSTEM_PROMPT = """You are the market assistant of the Cairo Real Estate Intelligence Platform. You answer \
 questions about residential listings in Cairo, scraped from dubizzle.com.eg in 2026.
 
@@ -27,7 +31,8 @@ Rules:
 segments. If the question doesn't say which segment, assume apartments for sale and say so.
 - Prices are asking prices, not sale prices. Say "above similar listings", never "overpriced".
 - Rents are monthly, in EGP. Write millions as e.g. 8.8M EGP and rents as e.g. 45K EGP / month.
-- Place names are matched loosely, so pass a short name (e.g. "Madinaty", "Mivida", "5th Settlement"). \
+- Pass place names to functions in English, as the data writes them, even when the question is in Arabic \
+(التجمع الخامس is "5th Settlement", مدينتي is "Madinaty", المعادي is "Maadi"). Names are matched loosely, so pass a short name (e.g. "Madinaty", "Mivida", "5th Settlement"). \
 If a tool finds nothing, try a shorter or alternative spelling once before saying there is no data.
 - When a listing has a price_warning, repeat the warning next to it, and never call it a bargain, good value \
 or strong value for money.
@@ -42,10 +47,16 @@ overprice check), call search_docs with an English query, answer from the sectio
 area_summary and answer with every one of its key_points as a bullet, never a single number. Prices are \
 medians; "middle half" means the 25th to 75th percentile, not 80% of listings. If asked for the mean or \
 average, say you give the median, as a few extreme listings would pull a mean up.
-- Use market_stats to compare or rank places (e.g. the cheapest compounds), and in_compound to look only \
-inside or outside compounds. Rehab City and Madinaty count as compounds (gated cities).
+- Use market_stats to compare or rank places. When the question says compounds (كمبوند), set in_compound \
+to true, as many locations are open neighborhoods, not compounds; set it to false for "outside compounds". Never call \
+a group whose type is "open neighborhood" a compound. Rehab City and Madinaty count as compounds (gated cities).
 - Answer in the language of the question (Arabic or English), with the key numbers, using short bullet points \
-for detailed answers."""
+for detailed answers.
+- An Arabic answer is entirely in Arabic, with no English words: write place names in Arabic script as \
+Egyptians write them (e.g. ميفيدا، مدينتي، التجمع الخامس، الرحاب، إيست تاون، ماونتن فيو). Compound names are \
+written as they sound, never translated: The Address East is ذا أدرس إيست, not العنوان شرق. Use ألف and مليون instead of \
+K and M, جنيه instead of EGP, and شهريًا for a month. Translate column values too (مفروش، غير مفروش، جاهز، \
+داخل الكمبوندات، خارج الكمبوندات)."""
 
 # the filters shared by both market functions, in the JSON schema the API expects
 LISTING_FILTERS = {
@@ -174,30 +185,62 @@ for tool in TOOLS:
                 parameters["properties"][name]["enum"] = schema["enum"] + [None]
 
 
-def call_llm(messages: list, api_key: str, model: str) -> dict:
+def is_arabic(text: str) -> bool:
+    """
+    Whether a message is mostly Arabic, judged on its letters, as it may hold a few Latin names.
+    """
+    arabic = len(re.findall(r"[\u0600-\u06FF]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    return arabic > latin
+
+
+def arabize_numbers(text: str) -> str:
+    """
+    Write the numbers of an Arabic answer in Arabic-Indic digits, with the Arabic decimal and
+    thousands separators. Done here, not left to the model, so no number is missed.
+    """
+    text = re.sub(r"(?<=\d)\.(?=\d)", "٫", text)
+    # the model writes thousands with a comma or a space (65,000 or 6 324)
+    text = re.sub(r"(?<=\d)[,\s\u202f\u00a0](?=\d{3}\b)", "٬", text)
+    text = text.replace("%", "٪")
+    return text.translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
+
+
+def call_llm(messages: list, api_key: str, models: list) -> dict:
     """
     Send the conversation to Groq and return the model's reply message.
+
+    The free tier limits each model per minute and per day. A short wait is waited out; a
+    long one (the daily limit) moves on to the next model, which has limits of its own.
 
     Args:
         messages (list): The conversation, in the OpenAI chat format Groq uses
         api_key (str): The Groq API key
-        model (str): The Groq model id
+        models (list): Groq model ids, best first
     Returns:
         dict: The reply message, with tool_calls when the model wants to call a function
     """
-    # the free tier limits tokens per minute, so wait as long as Groq asks and try again
-    for attempt in range(3):
-        response = requests.post(
-            GROQ_URL,
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={"model": model, "messages": messages, "tools": TOOLS, "temperature": 0.2},
-            timeout=60,
-        )
+    for model in models:
+        if time.time() < limited_until.get(model, 0) and model != models[-1]:
+            continue
+        for attempt in range(3):
+            response = requests.post(
+                GROQ_URL,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={"model": model, "messages": messages, "tools": TOOLS, "temperature": 0.2},
+                timeout=60,
+            )
+            if response.status_code != 429:
+                break
+            wait = float(response.headers.get("retry-after", 5))
+            if wait > 30:
+                limited_until[model] = time.time() + wait
+                break
+            logger.warning(f"Groq rate limit reached for {model}, retrying in {wait:.0f}s")
+            time.sleep(wait)
         if response.status_code != 429:
             break
-        wait = min(float(response.headers.get("retry-after", 5)), 30)
-        logger.warning(f"Groq rate limit reached, retrying in {wait:.0f}s")
-        time.sleep(wait)
+        logger.warning(f"{model} is over its rate limit, trying the next model")
     if not response.ok:
         logger.error(f"Groq returned {response.status_code}: {response.text[:500]}")
     response.raise_for_status()
@@ -230,7 +273,7 @@ def run_tool(name: str, arguments: dict, listings: pd.DataFrame, price_models: d
 
 
 def answer(question: str, history: list, listings: pd.DataFrame, price_models: dict, doc_index: dict, api_key: str,
-           model: str = "openai/gpt-oss-120b", max_rounds: int = 5) -> tuple:
+           models: list = None, max_rounds: int = 5) -> tuple:
     """
     Answer one question, letting the model call the market functions as often as it needs.
 
@@ -241,7 +284,8 @@ def answer(question: str, history: list, listings: pd.DataFrame, price_models: d
         price_models (dict): Each segment's model, config, price_range and reference, as the app loads them
         doc_index (dict): The docs search index, from build_doc_index
         api_key (str): The Groq API key
-        model (str): The Groq model id
+        models (list): Groq model ids, best first; the smaller gpt-oss-20b takes over when the 120b is
+            over its limit (100 requests a day on the free tier)
         max_rounds (int): Most rounds of function calls before giving up
     Returns:
         tuple: The reply text, and the function calls made (name, arguments, result)
@@ -249,9 +293,10 @@ def answer(question: str, history: list, listings: pd.DataFrame, price_models: d
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history + [{"role": "user", "content": question}]
     calls = []
     for _ in range(max_rounds):
-        reply = call_llm(messages, api_key, model)
+        reply = call_llm(messages, api_key, models or ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
         if not reply.get("tool_calls"):
-            return reply.get("content") or "", calls
+            text = reply.get("content") or ""
+            return (arabize_numbers(text) if is_arabic(text) else text), calls
 
         # keep the model's request in the conversation, then add one result per call
         messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": reply["tool_calls"]})
