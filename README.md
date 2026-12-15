@@ -2,7 +2,7 @@
 
 > **Status:** In Development | **Last Updated:** December 2026
 
-An end-to-end data science application that brings transparency to Cairo's residential real estate market through web scraping, exploratory analysis, interactive visualizations, machine learning price estimation and an overprice check.
+An end-to-end data science application that brings transparency to Cairo's residential real estate market through web scraping, exploratory analysis, interactive visualizations, machine learning price estimation, an overprice check and a market chatbot.
 
 [![Streamlit App it's live now](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://cairorealstateintellplatform.streamlit.app/)
 ![Python Version](https://img.shields.io/badge/python-3.9+-blue.svg)
@@ -66,8 +66,8 @@ Ten market questions, each answered with a chart and key insights: best value lo
 ### Price Estimator
 Describe a unit (location, size, rooms, finishing and other details) and get the price similar listings ask, the range where about 80% of them are priced, and the inputs that move the estimate most. Enter an asking price to check whether it is above, in line with, or below similar listings.
 
-### Market Chatbot (coming soon)
-An assistant that answers market questions by calling functions over the data and the price models.
+### Market Chatbot
+Ask about prices, compounds and listings in Arabic or English, get an estimate for a unit, or ask how the data and models work. An open model on Groq answers by calling functions over the listings, the price models and the project docs, and each answer shows the data it used.
 
 ---
 
@@ -97,7 +97,7 @@ uv run streamlit run main.py
 
 The app will open in your browser at `http://localhost:8501`.
 
-The app downloads the cleaned dataset and the price models from Hugging Face, so it needs a `.streamlit/secrets.toml` with the Hugging Face settings. The scraping and cleaning steps also need a `config.yaml`. Neither file is in the repository. See the [docs](#documentation) for how each step runs.
+The app downloads the cleaned dataset and the price models from Hugging Face, so it needs a `.streamlit/secrets.toml` with the Hugging Face settings, plus a `GROQ_API_KEY` for the chatbot. The scraping and cleaning steps also need a `config.yaml`. Neither file is in the repository. See the [docs](#documentation) for how each step runs.
 
 ---
 
@@ -117,6 +117,9 @@ cairo_real_state_intelligence_platform/
 │   ├── price_range.py       # Range around each prediction
 │   ├── overprice.py         # Scores every listing against similar listings
 │   ├── upload.py            # Uploads models and scored listings to Hugging Face
+│   ├── market_tools.py      # Market stats, listing search and price estimates for the chatbot
+│   ├── doc_search.py        # Search over the docs (RAG)
+│   ├── chatbot.py           # Conversation loop with function calling on Groq
 │   ├── utils.py             # Logger
 │   └── app/
 │       ├── data_loader.py   # Downloads data and models from Hugging Face
@@ -227,6 +230,7 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
 - **Scikit-learn** - Price models and explanations
 - **curl_cffi & Selenium** - Web scraping with anti-detection handling
 - **Hugging Face Hub** - Data and model hosting for the app
+- **Groq** - Open language model (`gpt-oss-120b`) with function calling for the chatbot
 - **uv** - Python package management
 - **Jupyter** - Interactive analysis
 
@@ -244,9 +248,7 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
 - [x] Price models, one per segment, with explanations
 - [x] Overprice detector
 - [x] Price Estimator page
-
-### In Progress
-- [ ] Market Chatbot
+- [x] Market Chatbot
 
 ### Future
 - [ ] **Time Series Forecasting** - Predict district-level price trends
@@ -288,6 +290,7 @@ All findings, with numbers, are in [EDA.md](docs/EDA.md#market-insights). For in
 - **[feature_engineering.md](docs/feature_engineering.md)** - Modeling tables, grouped train/test split and title features
 - **[price_models.md](docs/price_models.md)** - The four price models, how they were chosen, and their results
 - **[overprice_detector.md](docs/overprice_detector.md)** - How listings are checked against similar listings
+- **[chatbot.md](docs/chatbot.md)** - How the chatbot answers with function calls over the data, models and docs
 
 ---
 
