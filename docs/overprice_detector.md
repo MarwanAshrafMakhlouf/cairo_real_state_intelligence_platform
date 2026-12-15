@@ -80,10 +80,15 @@ Columns added to each listing:
 
 **Location**: `src/app/pages/estimator.py`, with `load_price_model()` and `load_scored_listings()` in `src/app/data_loader.py`
 
-The page prices a unit described by the user and, if they enter an asking price, runs the same check:
+The page opens with a short explanation and two buttons, and predicts nothing until the user asks:
+- **Estimate a price**: for someone selling or renting out a unit, who wants to know what to ask
+- **Check a price**: for someone who saw a listing or got an offer. They also enter the price, and the result leads with the verdict
+
+The inputs appear once a mode is chosen. Results show only after the mode's button is pressed. If a detail changes afterwards, the page asks for the button again instead of showing a result for the old details. The mode is set in a button callback, so the details entered stay when switching between the two.
+
 - **Inputs**: district and compound or neighborhood, chosen from the scored listings so the model has seen them; size, bedrooms and bathrooms, starting at the location's median; subtype and finishing; and the other inputs under "More details", starting at the segment's typical listing
 - **Estimate**: the predicted price, its range, and the price per m²
-- **Overprice check**: an asking price above the range is "above similar listings", below it "below similar listings", otherwise "in line"
+- **Price check**: a price above the range is "above similar listings", below it "below similar listings", otherwise "in line"
 - **Charts**: the asking price per m² of listings in the same location and of a similar size (within 30%, when there are at least 10), with the range and the estimate marked; and the inputs that move the estimate most, from `explain_listing()` in `src/explain.py`
 - **Key Insights**: the range, the estimate against the location's median, the strongest drivers, and the share of the location's listings above similar listings
 

@@ -19,7 +19,8 @@ flowchart TD
     B --> C[Keep sales and<br/>monthly rentals]
     C --> D["Recover neighborhoods<br/>compounds, then phases"]
     D --> E[location column]
-    E --> F["Title features<br/>finishing, view, corner,<br/>garden, urgent"]
+    E --> L["Flag compounds<br/>is_compound"]
+    L --> F["Title features<br/>finishing, view, corner,<br/>garden, urgent"]
     F --> G[Drop exact reposts]
     G --> H[Group near-identical<br/>listings]
     H --> I["Split per segment<br/>train/test + 5 folds"]
@@ -51,6 +52,19 @@ About half the listings have no neighborhood. Two passes fill some of them from 
 2. **Phases** (2,874 recovered): Madinaty phases written as B1 to B15 (or ب1) become "Madinaty B1" and so on, but only where the area is unknown, as a known area like Privado is already more specific. Rehab City phases written as "phase 3", "3rd phase" or "third phase" become "Third Phase", the naming the location tree uses.
 
 A null neighborhood usually means the area is already the compound, so `main()` adds a `location` column: the neighborhood if known, otherwise the area, otherwise the district.
+
+### Compound flag
+
+**Function**: `flag_compounds()`
+
+`is_compound` marks listings inside a compound or a gated city. It lets analyses and the chatbot split an area's prices: 5th Settlement apartment rents have a median of 70K a month inside compounds against 25K outside.
+
+Only 44% of listings have "Compound" in their location name. Sarai, Sodic East, Mountain View 1.1 and Rehab City don't. So the rule works the other way round: a hand-checked list of open locations in `config.yaml`, and every other location is a compound. The list was built from all 372 location names without "Compound" and covers:
+- old Cairo districts, such as Zamalek, Shubra and Downtown;
+- New Cairo's open neighborhoods, such as Narges, Lotus, Banafseg, Yasmeen, Andalous and the Investors areas;
+- New Capital's R-districts, Maadi's streets, and Nasr City's districts and streets.
+
+Rehab City and Madinaty (with its B-phases and Privado) count as compounds: they are gated cities, and their prices behave like compounds'. 87% of listings end up in compounds, 98% of villas. The flag is not a model input: the target-encoded `location` already carries it.
 
 ### Title features
 
@@ -117,6 +131,7 @@ All settings are in the `features` section of `config.yaml` at the repository ro
 | `features.n_folds` | Number of cross-validation folds (also sets the test share, 1 in 5 groups) |
 | `features.min_location_rows` | Train rows a location needs for its own median price per m² |
 | `features.outlier_ratio` | How many times above or below the typical price per m² counts as an outlier |
+| `features.open_locations` | Locations outside compounds; every other location is a compound or gated city |
 | `locations` | The district > area > neighborhood tree, for neighborhood recovery and place-name stripping |
 
 ## Running
@@ -131,6 +146,7 @@ From the repository root: `uv run python -m src.features`. It logs each step's c
 | Column drops | `src/features.py` | `drop_unused_columns()` |
 | Rental frequency | `src/features.py` | `keep_monthly_rent()` |
 | Neighborhoods | `src/features.py` | `recover_compounds()`, `recover_phases()` |
+| Compound flag | `src/features.py` | `flag_compounds()` |
 | Title features | `src/features.py` | `strip_place_names()`, `extract_finishing()`, `extract_view()`, `extract_title_flags()` |
 | Groups and split | `src/features.py` | `drop_reposts()`, `add_group_id()`, `add_split()` |
 | Outliers | `src/features.py` | `flag_price_outliers()` |
@@ -144,6 +160,7 @@ From the repository root: `uv run python -m src.features`. It logs each step's c
 | Segment | One of the four combinations of property type (apartments, villas) and sale or rent |
 | Leakage | A model input computed from the price, which makes the model look better than it is |
 | `location` | The most specific known place of a listing: neighborhood, else area, else district |
+| Compound | A gated development, including the gated cities Rehab City and Madinaty; `is_compound` |
 | Repost | The same unit posted again with the same price and title |
 | Group | Listings linked as the same unit; a group is never split between train and test |
 | Fold | One of the 5 parts of the train rows used for cross-validation |

@@ -64,10 +64,12 @@ Headline numbers for the selected segment (listings, median price, most active d
 Ten market questions, each answered with a chart and key insights: best value locations, size vs price per m², furnishing, property subtype, demand velocity, luxury concentration, amenities, mean vs median gap, bedroom count, and off-plan vs ready.
 
 ### Price Estimator
-Describe a unit (location, size, rooms, finishing and other details) and get the price similar listings ask, the range where about 80% of them are priced, and the inputs that move the estimate most. Enter an asking price to check whether it is above, in line with, or below similar listings.
+Two choices after a short explanation:
+- **Estimate a price:** describe a unit (location, size, rooms, finishing and other details) and get the price similar listings ask, the range where about 80% of them are priced, and the inputs that move the estimate most.
+- **Check a price:** describe the unit and enter a price, to see whether it is above, in line with, or below similar listings.
 
 ### Market Chatbot
-Ask about prices, compounds and listings in Arabic or English, get an estimate for a unit, or ask how the data and models work. An open model on Groq answers by calling functions over the listings, the price models and the project docs, and each answer shows the data it used.
+Ask about prices, compounds and listings in Arabic or English, get an estimate for a unit, or ask how the data and models work. An open model on Groq answers by calling functions over the listings, the price models and the project docs. Questions about an area get a detailed answer: the typical range, prices inside vs outside compounds, by furnishing and by bedrooms.
 
 ---
 

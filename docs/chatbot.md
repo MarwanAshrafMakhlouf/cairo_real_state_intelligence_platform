@@ -5,16 +5,19 @@
 
 ## Overview
 
-The Market Chatbot answers questions about the Cairo listings in Arabic or English. It runs on an open model (`openai/gpt-oss-120b`) served by Groq's free API. The model never answers from memory: every number comes from a function it calls over the scored listings, the price models or the project docs, and the page shows which functions were called and what they returned.
+The Market Chatbot answers questions about the Cairo listings in Arabic or English. It runs on an open model (`openai/gpt-oss-120b`) served by Groq's free API. The model never answers from memory: every number comes from a function it calls over the scored listings, the price models or the project docs. The page shows only the answer; each call and its result are written to `logs/chatbot.log`, so an answer can be checked.
 
-The model can call four functions:
+The model can call five functions:
 
 | Function | Answers questions like |
 |---|---|
-| `market_stats` | "Median rent for villas in Madinaty?", "Which compounds in New Cairo are cheapest per m²?" |
+| `area_summary` | "How much is rent in 5th Settlement?", "كم سعر الشقق في المعادي؟" |
+| `market_stats` | "Which compounds in New Cairo are cheapest per m²?", "Rent outside compounds in New Cairo?" |
 | `search_listings` | "Find 3 bedroom apartments in Mivida under 12M" |
 | `estimate_price` | "Is 9M fair for a 150 m² apartment in Madinaty?", "How much should I rent my flat for?" |
 | `search_docs` | "How does the overprice check work?", "How accurate is the villa rent model?" |
+
+A broad area gets a detailed answer, not one number, because one median hides most of the market. In 5th Settlement, apartment rents have a median of 65K a month, but 25K outside compounds against 70K inside, and 45K unfurnished against 80K furnished. With these splits from our own 71,000 listings, a web search was not needed to back answers up.
 
 The docs are searched with TF-IDF rather than embeddings, as a tool the model calls when it needs them. They are a few thousand words, so keyword search finds the right section, and the app needs no embedding model or vector store.
 
@@ -26,7 +29,7 @@ flowchart TD
     P --> A["answer()<br/>system prompt + last 6 turns"]
     A --> G["call_llm()<br/>Groq chat completions<br/>with tool schemas"]
     G -->|tool calls| R["run_tool()"]
-    R --> MS["market_stats()<br/>search_listings()"]
+    R --> MS["area_summary()<br/>market_stats()<br/>search_listings()"]
     R --> EP["estimate_price()"]
     R --> SD["search_docs()"]
     MS --> L[(scored listings)]
@@ -58,16 +61,26 @@ flowchart TD
 - Rents are monthly.
 - Place names are short and retried once with another spelling.
 - A listing with a price warning is never called a bargain.
+- A general question about an area goes to `area_summary`, and every one of its key points is in the answer.
+- Asked for a mean, the model explains that it gives the median.
 - The answer is in the question's language.
 
-**Tool schemas.** `TOOLS` describes the four functions in JSON schema. The model often sends `null` for an optional field it doesn't know, which Groq rejects against a plain schema, so every optional field also allows `null`. The functions read `None` as "not given".
+**Tool schemas.** `TOOLS` describes the five functions in JSON schema. The model often sends `null` for an optional field it doesn't know, which Groq rejects against a plain schema, so every optional field also allows `null`. The functions read `None` as "not given".
 
 ### Market functions
 
 **Location**: `src/market_tools.py`
 
 **Key Functions**:
-- `filter_listings()` - The listings of one segment matching a place and filters. The place is matched loosely: any listing whose district, area or location contains it, ignoring case. Price outliers are left out
+- `filter_listings()` - The listings of one segment matching a place and filters, optionally only inside or outside compounds (`in_compound`, from `is_compound`; see [feature_engineering.md](feature_engineering.md)). An exact district, area or location name wins, so "Maadi" is Maadi and not also Zahraa Al Maadi or Shorouk's Maadi View; otherwise any name containing the place matches, ignoring case. Price outliers are left out
+- `area_summary()` - The detailed picture of an area:
+  - the median, the middle half (25th to 75th percentile), and the low and high ends (10th and 90th);
+  - prices inside vs outside compounds;
+  - by furnishing for rentals, or by completion status (ready vs off-plan) for sales;
+  - by bedrooms;
+  - the five most listed compounds.
+
+  Groups need at least 5 listings. It also writes its main points as ready sentences (`key_points`), as the model otherwise tends to shorten the summary to one number. It adds notes when most listings are in compounds, or when few are outside them.
 - `market_stats()` - Count, median price, quartiles, median price per m² and median size. Can break the results down by district, location, bedrooms, subtype, finishing or furnishing, with up to 10 groups of at least 5 listings. Groups are sorted by listing count, or by cheapest or most expensive per m²
 - `search_listings()` - Individual listings, sorted by best value (furthest below similar listings), cheapest, largest or newest. A listing more than 40% below similar listings carries a `price_warning`: such prices are as often a down payment or a bait price as a bargain
 - `estimate_price()` - Prices a described unit:
@@ -96,7 +109,7 @@ The docs are in English, so the model passes an English query even for an Arabic
 - Loads the scored listings, the four price models (the same cached loaders as the estimator page) and the doc index once per server.
 - Keeps the conversation in `st.session_state`. Only the last six messages go to the model, which is enough for follow-ups like "And for sale?" and keeps each request small.
 - Shows example questions before the first message, and a "Clear chat" button after it.
-- Under each answer, "Data used for this answer" lists each function call with the arguments given and its full result, so every number can be checked.
+- Shows only the answer. Each call, with its arguments, is logged at info level, and the first 2,000 characters of its result at debug level, to `logs/chatbot.log`.
 - If Groq is unreachable or still rate limited, the page says so instead of failing.
 
 ## Data Flow
@@ -105,7 +118,7 @@ The docs are in English, so the model passes an English query even for an Arabic
 2. `answer()` sends the system prompt, the last six messages, the question and the tool schemas to Groq.
 3. The model replies with one or more function calls. `run_tool()` runs each one and appends its JSON result.
 4. The model is called again with the results. Steps 3 and 4 repeat until it replies with text, at most five times.
-5. The page shows the reply and the calls behind it, and stores the question and reply in the session.
+5. The page shows the reply and stores the question and reply in the session; the calls behind it go to the log.
 
 ## Results
 
@@ -117,15 +130,18 @@ Questions tried during development, with the functions the model chose:
 | Five compounds in New Cairo with the cheapest price per m² | `market_stats` grouped by location, sorted cheapest |
 | Best value villas for rent in New Cairo under 100K a month | `search_listings` by best value; all three carried price warnings, repeated in the answer |
 | Is 9M EGP fair for a 150 m² finished apartment in Madinaty? | `estimate_price` with the asking price: in line, similar listings ask 8.2M |
-| كم متوسط سعر الإيجار الشهري للشقق في التجمع الخامس؟ | `market_stats` for "5th Settlement", answered in Arabic |
+| What is the mean rent of apartments in 5th Settlement? | `area_summary`: median 65K, middle half 40K-85K, 25K outside compounds against 70K inside, furnished 80K against 45K, by bedrooms, top compounds, and a note that 87% are in compounds |
+| كم متوسط إيجار الشقق في التجمع الخامس؟ | `area_summary`, the same points in Arabic |
+| Cheapest 2 bedroom rentals outside compounds in New Cairo | `market_stats` with `in_compound` false, grouped by location, sorted cheapest |
 | How accurate is the villa rent model, and why isn't it combined? | `search_docs`, answered from price_models.md |
 
 ## Limitations
 
 - **Free tier rate limits.** Groq's free tier limits tokens per minute. Each request carries about 2,500 tokens of prompt and schemas, and a question usually takes two requests, so a few questions a minute can hit the limit. The retry absorbs short waits, and longer ones show a message.
 - **Loose place matching.** "Fifth" matches "Fifth Square Compound", not "5th Settlement". The prompt asks the model to retry another spelling once, but a place spelled very differently in the data can be missed.
+- **Arabic wording.** The Arabic answers carry the right numbers, but the model sometimes picks a loose term, such as "quarters" for the 10th and 90th percentiles.
 - **No memory of the data used.** The history keeps only the text of earlier answers, not the function results, so a follow-up that needs earlier numbers calls the function again.
-- **Model errors.** The model can still misread a result. The page shows the data behind each answer so it can be checked.
+- **Model errors.** The model can still misread a result. The data behind each answer is in `logs/chatbot.log` for checking.
 
 ## Configuration
 
@@ -141,7 +157,7 @@ The chatbot reads `GROQ_API_KEY` from `.streamlit/secrets.toml`, through `st.sec
 | Component | File | Key Symbols |
 |---|---|---|
 | Conversation loop | `src/chatbot.py` | `answer()`, `call_llm()`, `run_tool()`, `SYSTEM_PROMPT`, `TOOLS` |
-| Market functions | `src/market_tools.py` | `filter_listings()`, `market_stats()`, `search_listings()`, `estimate_price()` |
+| Market functions | `src/market_tools.py` | `filter_listings()`, `area_summary()`, `summarize_prices()`, `market_stats()`, `search_listings()`, `estimate_price()` |
 | Doc search | `src/doc_search.py` | `load_doc_sections()`, `build_doc_index()`, `search_docs()` |
 | App loading | `src/app/data_loader.py` | `load_scored_listings()`, `load_price_model()`, `load_doc_index()` |
 | Page | `src/app/pages/chatbot.py` | - |
