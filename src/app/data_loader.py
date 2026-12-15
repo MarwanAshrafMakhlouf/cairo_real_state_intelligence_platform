@@ -1,3 +1,4 @@
+import glob
 import json
 
 import joblib
@@ -5,6 +6,8 @@ import streamlit as st
 import pandas as pd
 from huggingface_hub import hf_hub_download
 import yaml
+
+from src.doc_search import build_doc_index
 
 @st.cache_data
 def load_data():
@@ -78,3 +81,9 @@ def load_scored_listings():
         token = st.secrets["HF_TOKEN"]
     )
     return pd.read_parquet(file_path)
+
+
+@st.cache_resource
+def load_doc_index() -> dict:
+    # the docs ship with the app's code, so they are read locally, not from Hugging Face
+    return build_doc_index(sorted(glob.glob("docs/*.md")) + ["README.md"])
