@@ -28,12 +28,46 @@ def format_price(price: float, transaction: str, unit: bool = True) -> str:
     return f"{text} EGP" if unit else text
 
 
+st.subheader("Price Estimator")
+st.markdown("See what similar listings ask for a property in Cairo, or check whether a price you were "
+            "offered is in line with them. The estimates come from models trained on about 71,000 listings "
+            "from dubizzle.com.eg, one for each of apartments and villas, for sale and for rent.")
+with st.expander("How it works"):
+    st.markdown(
+        "- **What you get:** the price similar listings ask, and the range where about 8 in 10 of them are priced.\n"
+        "- **How accurate:** half of the estimates are within 10% (apartments for sale) to 14% (villas for rent) "
+        "of the listing's asking price.\n"
+        "- **Asking prices:** the data holds what sellers ask, not what buyers paid, so a price \"above similar "
+        "listings\" is high compared with other listings, not proof of a bad deal.\n"
+        "- **What it can't see:** the view from a specific unit, its condition, or the building within a compound."
+    )
+
+# the page waits for the user to pick what they want before predicting anything
+modes = {
+    "estimate": ("Estimate a price", "You are selling or renting out a unit and want to know what to ask."),
+    "check": ("Check a price", "You saw a listing or got an offer and want to know if the price is fair."),
+}
+mode_columns = st.columns(2)
+for (mode, (label, description)), column in zip(modes.items(), mode_columns):
+    with column:
+        st.markdown(f"**{label}**")
+        st.markdown(description)
+        # set in a callback, before the page runs, so the details entered stay when switching modes
+        st.button(label, key=f"mode_{mode}", use_container_width=True,
+                  type="primary" if st.session_state.get("estimator_mode") == mode else "secondary",
+                  on_click=lambda mode=mode: st.session_state.update(estimator_mode=mode))
+
+mode = st.session_state.get("estimator_mode")
+if mode is None:
+    st.stop()
+
+st.divider()
 with st.spinner("Loading listings..."):
     listings = load_scored_listings()
 
 col_filter, col_main = st.columns([1, 3])
 with col_filter:
-    st.markdown("### Your property")
+    st.markdown("### The property")
 
     st.markdown("**Property type**")
     property_types = {"Apartment": "apartments", "Villa": "villas"}
@@ -71,11 +105,12 @@ with col_filter:
     bathrooms = st.number_input("Bathrooms", min_value=1, max_value=10,
                                 value=int(location_df["bathrooms"].median()))
 
-    # optional: a seller or buyer can check a price they have in mind
-    st.markdown("**Asking price (optional)**")
-    asking_price = st.number_input("Asking price (EGP)", min_value=0,
-                                   step=1000 if selected_transaction == "Rent" else 100000,
-                                   help="Leave at 0 to only see the estimate. Rent is per month.")
+    asking_price = 0
+    if mode == "check":
+        st.markdown("**Price to check**")
+        asking_price = st.number_input("Asking price (EGP)", min_value=0,
+                                       step=1000 if selected_transaction == "Rent" else 100000,
+                                       help="Rent is per month.")
 
     # the two most important details are always shown, the rest start at the typical listing
     categories = {}
@@ -110,17 +145,46 @@ with col_filter:
     row.update(categories)
     for amenity in columns["amenity_columns"]:
         row[amenity] = amenity in amenities
-    row = pd.DataFrame([row])
+
+    # nothing is predicted until the user asks; the inputs are kept so later edits can be noticed
+    inputs = {"mode": mode, "segment": segment, "row": row, "asking_price": asking_price}
+    if st.button(modes[mode][0], type="primary", use_container_width=True):
+        if mode == "check" and asking_price == 0:
+            st.warning("Enter the price you want to check.")
+        else:
+            st.session_state["estimator_inputs"] = inputs
 
 with col_main:
-    st.subheader("Price Estimator")
+    submitted = st.session_state.get("estimator_inputs")
+    if submitted is None or submitted["mode"] != mode:
+        st.info(f"Describe the property on the left, then press **{modes[mode][0]}**.")
+        st.stop()
+    if submitted != inputs:
+        st.info(f"You changed the details. Press **{modes[mode][0]}** again to update the result.")
+        st.stop()
 
+    row = pd.DataFrame([row])
     estimate = predict_range(price_model["model"], row, price_model["price_range"], config).iloc[0]
     coverage = price_model["price_range"]["test_coverage"]
 
+    # the check leads with its verdict: the range is where 8 in 10 similar listings sit, so a price
+    # above it is high for what the listing offers. Prices are asking prices, hence "listings"
+    if mode == "check":
+        difference = (asking_price / estimate["predicted"] - 1) * 100
+        asking_text = format_price(asking_price, selected_transaction)
+        if asking_price > estimate["high"]:
+            st.warning(f"**{asking_text} is above similar listings.** It is {difference:.0f}% over what they ask "
+                       f"and above the range where {coverage:.0%} of them are priced.")
+        elif asking_price < estimate["low"]:
+            st.info(f"**{asking_text} is below similar listings.** It is {abs(difference):.0f}% under what they ask. "
+                    f"Check that the details are right; it may be a good deal or a wrong price.")
+        else:
+            st.success(f"**{asking_text} is in line with similar listings**, "
+                       f"{abs(difference):.0f}% {'over' if difference > 0 else 'under'} what they ask.")
+
     col, col1, col2, col3 = st.columns(4)
     with col:
-        st.markdown("**Estimated price**")
+        st.markdown("**Similar listings ask**")
         st.markdown(f"### {format_price(estimate['predicted'], selected_transaction)}")
         st.markdown(f"**{selected_type}, {size:,} m²**")
     with col1:
@@ -129,28 +193,18 @@ with col_main:
                     f"{format_price(estimate['high'], selected_transaction)}")
         st.markdown(f"**Where {coverage:.0%} of similar listings are priced**")
     with col2:
-        st.markdown("**Price per m²**")
-        st.markdown(f"### {estimate['predicted'] / size:,.0f} EGP")
-        st.markdown(f"**For {selected_transaction.lower()}**")
+        if mode == "check":
+            st.markdown("**Price checked**")
+            st.markdown(f"### {format_price(asking_price, selected_transaction)}")
+            st.markdown(f"**{asking_price / size:,.0f} EGP per m²**")
+        else:
+            st.markdown("**Price per m²**")
+            st.markdown(f"### {estimate['predicted'] / size:,.0f} EGP")
+            st.markdown(f"**For {selected_transaction.lower()}**")
     with col3:
         st.markdown(f"**Listings in {selected_location}**")
         st.markdown(f"### {len(location_df):,}")
         st.markdown(f"**For {selected_transaction.lower()}**")
-
-    # the overprice check: the range is where 8 in 10 similar listings sit, so a price above it
-    # is high for what the listing offers. Prices are asking prices, hence "listings", not "sales"
-    if asking_price > 0:
-        difference = (asking_price / estimate["predicted"] - 1) * 100
-        asking_text = format_price(asking_price, selected_transaction)
-        if asking_price > estimate["high"]:
-            st.warning(f"**{asking_text} is above similar listings.** It is {difference:.0f}% over the estimate "
-                       f"and above the range where {coverage:.0%} of similar listings are priced.")
-        elif asking_price < estimate["low"]:
-            st.info(f"**{asking_text} is below similar listings.** It is {abs(difference):.0f}% under the estimate. "
-                    f"Check that the details are right, or it may be a good deal.")
-        else:
-            st.success(f"**{asking_text} is in line with similar listings**, "
-                       f"{abs(difference):.0f}% {'over' if difference > 0 else 'under'} the estimate.")
 
     st.divider()
     hist_chart, drivers_chart = st.columns(2)
@@ -177,8 +231,8 @@ with col_main:
                           annotation_text="typical range", annotation_position="top left")
             fig.add_vline(x=estimate["predicted"] / size, line_dash="dash", line_color="green",
                           annotation_text="estimate")
-            if asking_price > 0:
-                fig.add_vline(x=asking_price / size, line_color="firebrick", annotation_text="asking price",
+            if mode == "check":
+                fig.add_vline(x=asking_price / size, line_color="firebrick", annotation_text="price checked",
                               annotation_position="bottom right")
             fig.update_layout(yaxis_title="Listings", title_subtitle_text=f"{len(similar_df):,} listings in {similar_label}")
             st.plotly_chart(fig, use_container_width=True)
