@@ -1,5 +1,8 @@
 import pandas as pd
 
+from src.explain import explain_listing
+from src.price_range import predict_range
+
 
 def filter_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, place: str = None,
                     bedrooms: int = None, min_size: float = None, max_size: float = None,
@@ -151,3 +154,99 @@ def search_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
             "listing_date": str(listing["listing_date"].date()) if pd.notna(listing["listing_date"]) else None,
         })
     return {"matches": len(listings), "sorted_by": sort_by, "listings": results}
+
+
+def estimate_price(df: pd.DataFrame, price_model: dict, property_type: str, sale_or_rent: str, place: str,
+                   size: float = None, bedrooms: int = None, bathrooms: int = None,
+                   property_subtype: str = None, finishing: str = None, furnished: str = None,
+                   asking_price: float = None) -> dict:
+    """
+    Estimate what similar listings ask for a described unit and, given an asking price,
+    check it against them.
+
+    The place is matched to the location with the most listings among those whose name
+    contains it. Details the user didn't give start at what is typical: the size and rooms
+    at that location's median, the categories at the segment's typical listing.
+
+    Args:
+        df (pd.DataFrame): The scored listings
+        price_model (dict): The segment's model, config, price_range and reference
+        property_type, sale_or_rent, place: As in filter_listings
+        size (float): Size in m²
+        bedrooms, bathrooms (int): Room counts
+        property_subtype, finishing, furnished (str): Category values the model knows
+        asking_price (float): A price to check, in EGP (rent per month)
+    Returns:
+        dict: The estimate, its range, its main drivers and the check of the asking price
+    """
+    listings = filter_listings(df, property_type, sale_or_rent, place)
+    if listings.empty:
+        return {"error": f"No {property_type} for {sale_or_rent} found in '{place}'. Try another spelling."}
+    # an exact name wins, otherwise the best covered place that contains the name
+    exact = listings[listings["location"].str.lower() == place.strip().lower()]
+    location = (exact if not exact.empty else listings)["location"].value_counts().index[0]
+    location_df = listings[listings["location"] == location]
+
+    config = price_model["config"]
+    reference = price_model["reference"]
+    columns = config["models"]
+    notes = []
+    row = {
+        "district": location_df["district"].mode()[0],
+        "location": location,
+        "area": location_df["area"].mode()[0] if location_df["area"].notna().any() else "unknown",
+        "area (m²)": float(size) if size else float(location_df["area (m²)"].median()),
+        "bedrooms": bedrooms if bedrooms else int(location_df["bedrooms"].median()),
+        "bathrooms": bathrooms if bathrooms else int(location_df["bathrooms"].median()),
+        "is_corner": False,
+        "has_garden": False,
+        "is_urgent": False,
+    }
+    given = {"property_subtype": property_subtype, "finishing": finishing, "furnished": furnished}
+    for column in columns["category_columns"]:
+        if column == "district":
+            continue
+        row[column] = reference[column]
+        value = given.get(column)
+        if value:
+            known = df[column].dropna().unique().tolist()
+            if value in known:
+                row[column] = value
+            else:
+                notes.append(f"'{value}' is not a known {column}, used '{reference[column]}'")
+    for amenity in columns["amenity_columns"]:
+        row[amenity] = bool(reference[amenity])
+    row = pd.DataFrame([row])
+
+    estimate = predict_range(price_model["model"], row, price_model["price_range"], config).iloc[0]
+    effects = explain_listing(price_model["model"], row, reference, config)
+    effects = effects[effects.abs() >= 0.5].head(5)
+
+    result = {
+        "segment": f"{property_type} for {sale_or_rent}",
+        "price_unit": "EGP per month" if sale_or_rent == "rent" else "EGP",
+        "location_used": location,
+        "district": row["district"][0],
+        "inputs_used": {"size_m2": round(row["area (m²)"][0]), "bedrooms": int(row["bedrooms"][0]),
+                        "bathrooms": int(row["bathrooms"][0]),
+                        **{column: row[column][0] for column in given if column in row}},
+        "similar_listings_ask": round(estimate["predicted"]),
+        "range_low": round(estimate["low"]),
+        "range_high": round(estimate["high"]),
+        "share_of_similar_listings_in_range": price_model["price_range"]["test_coverage"],
+        "main_drivers_percent_vs_typical_listing": effects.to_dict(),
+        "listings_in_location": len(location_df),
+    }
+    if notes:
+        result["notes"] = notes
+    if asking_price:
+        difference = round((asking_price / estimate["predicted"] - 1) * 100, 1)
+        if asking_price > estimate["high"]:
+            verdict = "above similar listings"
+        elif asking_price < estimate["low"]:
+            verdict = "below similar listings"
+        else:
+            verdict = "in line with similar listings"
+        result["asking_price_check"] = {"asking_price": round(asking_price), "verdict": verdict,
+                                        "percent_vs_similar_listings": difference}
+    return result

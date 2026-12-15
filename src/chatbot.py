@@ -7,7 +7,9 @@ import requests
 import toml
 import yaml
 
-from src.market_tools import market_stats, search_listings
+import joblib
+
+from src.market_tools import estimate_price, market_stats, search_listings
 from src.utils import get_logger
 
 logger = get_logger("chatbot")
@@ -29,6 +31,9 @@ If a tool finds nothing, try a shorter or alternative spelling once before sayin
 or strong value for money.
 - share_of_listings_priced_above_similar_listings is about how many listings in a place ask more than \
 similar listings (0.1 is normal), not whether the place is expensive. Mention it only when it is well above 0.1.
+- To price a unit or check whether an asking price is fair, call estimate_price. Report what similar \
+listings ask, the range, and the verdict on the asking price, and mention which details you assumed. \
+Pass only the details the user gave; the function fills in the rest from what is typical.
 - Answer in the language of the question (Arabic or English), briefly, with the key numbers."""
 
 # the filters shared by both market functions, in the JSON schema the API expects
@@ -82,7 +87,45 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "estimate_price",
+            "description": "Estimate what similar listings ask for a described unit, with the range where about "
+                           "80% of them are priced and what drives the estimate. Given an asking price, says "
+                           "whether it is above, in line with, or below similar listings. Details left out are "
+                           "set to what is typical in that place.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "property_type": LISTING_FILTERS["property_type"],
+                    "sale_or_rent": LISTING_FILTERS["sale_or_rent"],
+                    "place": {"type": "string", "description": "Compound, neighborhood or district name"},
+                    "size": {"type": "number", "description": "Size in m²"},
+                    "bedrooms": {"type": "integer"},
+                    "bathrooms": {"type": "integer"},
+                    "property_subtype": {"type": "string",
+                                         "enum": ["Apartment", "Duplex", "Studio", "Penthouse", "Roof", "Hotel Apartment",
+                                                  "Room", "Stand Alone Villa", "Town House", "Twin House", "iVilla"]},
+                    "finishing": {"type": "string",
+                                  "enum": ["not_finished", "semi_finished", "finished", "lux", "super_lux", "ultra_lux"]},
+                    "furnished": {"type": "string", "enum": ["yes", "no"]},
+                    "asking_price": {"type": "number", "description": "Price to check, in EGP (rent per month)"},
+                },
+                "required": ["property_type", "sale_or_rent", "place"],
+            },
+        },
+    },
 ]
+# the model often sends null for an optional field it doesn't know, which the functions read as
+# "not given"; Groq rejects that unless the schema allows null
+for tool in TOOLS:
+    parameters = tool["function"]["parameters"]
+    for name, schema in parameters["properties"].items():
+        if name not in parameters["required"]:
+            parameters["properties"][name] = {**schema, "type": [schema["type"], "null"]}
+            if "enum" in schema:
+                parameters["properties"][name]["enum"] = schema["enum"] + [None]
 
 
 def call_llm(messages: list, api_key: str, model: str) -> dict:
@@ -109,11 +152,13 @@ def call_llm(messages: list, api_key: str, model: str) -> dict:
         wait = min(float(response.headers.get("retry-after", 5)), 30)
         logger.warning(f"Groq rate limit reached, retrying in {wait:.0f}s")
         time.sleep(wait)
+    if not response.ok:
+        logger.error(f"Groq returned {response.status_code}: {response.text[:500]}")
     response.raise_for_status()
     return response.json()["choices"][0]["message"]
 
 
-def run_tool(name: str, arguments: dict, listings: pd.DataFrame) -> dict:
+def run_tool(name: str, arguments: dict, listings: pd.DataFrame, price_models: dict) -> dict:
     """
     Run the function the model asked for. Errors are returned to the model as text, so it
     can correct its call instead of the chat failing.
@@ -123,13 +168,18 @@ def run_tool(name: str, arguments: dict, listings: pd.DataFrame) -> dict:
             return market_stats(listings, **arguments)
         if name == "search_listings":
             return search_listings(listings, **arguments)
+        if name == "estimate_price":
+            segment = f"{arguments.get('property_type')}_{arguments.get('sale_or_rent')}"
+            if segment not in price_models:
+                return {"error": f"No price model for {segment}."}
+            return estimate_price(listings, price_models[segment], **arguments)
         return {"error": f"Unknown function {name}."}
     except Exception as e:
         logger.error(f"Tool {name} failed with {arguments}: {e}")
         return {"error": f"The function failed: {e}"}
 
 
-def answer(question: str, history: list, listings: pd.DataFrame, api_key: str,
+def answer(question: str, history: list, listings: pd.DataFrame, price_models: dict, api_key: str,
            model: str = "openai/gpt-oss-120b", max_rounds: int = 5) -> tuple:
     """
     Answer one question, letting the model call the market functions as often as it needs.
@@ -138,6 +188,7 @@ def answer(question: str, history: list, listings: pd.DataFrame, api_key: str,
         question (str): The user's message
         history (list): Earlier user and assistant messages of the chat
         listings (pd.DataFrame): The scored listings the functions search
+        price_models (dict): Each segment's model, config, price_range and reference, as the app loads them
         api_key (str): The Groq API key
         model (str): The Groq model id
         max_rounds (int): Most rounds of function calls before giving up
@@ -159,7 +210,7 @@ def answer(question: str, history: list, listings: pd.DataFrame, api_key: str,
                 arguments = json.loads(tool_call["function"]["arguments"] or "{}")
             except json.JSONDecodeError:
                 arguments = {}
-            result = run_tool(name, arguments, listings)
+            result = run_tool(name, arguments, listings, price_models)
             logger.info(f"Called {name} with {arguments}")
             calls.append({"name": name, "arguments": arguments, "result": result})
             messages.append({"role": "tool", "tool_call_id": tool_call["id"],
@@ -174,7 +225,23 @@ if __name__ == "__main__":
     with open("config.yaml", "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
     listings = pd.read_parquet(config["models"]["scored_listings"])
-    text, calls = answer(sys.argv[1], [], listings, secrets["GROQ_API_KEY"])
+    # the same shape load_price_model gives the app, from the local files
+    price_models = {}
+    directory = config["models"]["models_directory"]
+    for segment in config["models"]["segments"]:
+        bundle = joblib.load(f"{directory}{segment}.joblib")
+        with open(f"{directory}{segment}_range.json", encoding="utf-8") as f:
+            price_range = json.load(f)
+        with open(f"{directory}{segment}_reference.json", encoding="utf-8") as f:
+            reference = json.load(f)
+        price_models[segment] = {
+            "model": bundle["model"],
+            "config": {"models": bundle["columns"],
+                       "data_source": {"real_estate_website": {"features_list": bundle["columns"]["amenity_columns"]}}},
+            "price_range": price_range,
+            "reference": reference,
+        }
+    text, calls = answer(sys.argv[1], [], listings, price_models, secrets["GROQ_API_KEY"])
     for call in calls:
         print("called", call["name"], call["arguments"])
     print(text)
