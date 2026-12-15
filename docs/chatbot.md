@@ -51,7 +51,7 @@ flowchart TD
 
 **Key Functions**:
 - `answer()` - Sends the system prompt, the recent history and the question to the model. While the model asks for functions, it runs them, adds each result to the conversation and asks again, up to five rounds. Returns the reply and the list of calls made
-- `call_llm()` - One request to Groq's OpenAI-compatible chat endpoint, made with `requests`, so the app needs no extra SDK. On a rate limit (HTTP 429) it waits as long as Groq asks, up to 30 seconds, and tries again, three times in all
+- `call_llm()` - One request to Groq's OpenAI-compatible chat endpoint, made with `requests`, so the app needs no extra SDK. It tries the models in order, `openai/gpt-oss-120b` then the smaller `openai/gpt-oss-20b`, which has its own limits. On a rate limit (HTTP 429), a wait of up to 30 seconds is waited out, three times at most. A longer wait means the model's daily limit is used up, so it goes on to the next model. It also remembers until when that model is limited, in `limited_until`, so later questions skip it
 - `run_tool()` - Dispatches a call to its function. A failing call returns its error to the model as text, so the model can fix its arguments instead of the chat breaking
 
 **System prompt.** The rules the model follows:
@@ -67,6 +67,16 @@ flowchart TD
 
 **Tool schemas.** `TOOLS` describes the five functions in JSON schema. The model often sends `null` for an optional field it doesn't know, which Groq rejects against a plain schema, so every optional field also allows `null`. The functions read `None` as "not given".
 
+### Arabic answers
+
+**Functions**: `is_arabic()`, `arabize_numbers()`
+
+An Arabic question gets an answer entirely in Arabic:
+- **Words:** the prompt asks for no English words. Place names are written in Arabic script as Egyptians write them, and compound names as they sound, never translated: The Address East is ذا أدرس إيست, not العنوان شرق. ألف and مليون replace K and M, جنيه replaces EGP, and column values such as furnishing are translated.
+- **Names in functions:** the model still passes English names to the functions (التجمع الخامس becomes "5th Settlement"), as the data writes them.
+- **Numbers:** `arabize_numbers()` rewrites them in code rather than relying on the model, so none is missed. It uses Arabic-Indic digits, ٫ for decimals and ٬ for thousands (whether the model wrote a comma or a space), and ٪ for percent: 65,000 becomes ٦٥٬٠٠٠.
+- **Detection:** `is_arabic()` counts Arabic against Latin letters, so a message with a few Latin names still counts as Arabic.
+
 ### Market functions
 
 **Location**: `src/market_tools.py`
@@ -81,7 +91,7 @@ flowchart TD
   - the five most listed compounds.
 
   Groups need at least 5 listings. It also writes its main points as ready sentences (`key_points`), as the model otherwise tends to shorten the summary to one number. It adds notes when most listings are in compounds, or when few are outside them.
-- `market_stats()` - Count, median price, quartiles, median price per m² and median size. Can break the results down by district, location, bedrooms, subtype, finishing or furnishing, with up to 10 groups of at least 5 listings. Groups are sorted by listing count, or by cheapest or most expensive per m²
+- `market_stats()` - Count, median price, quartiles, median price per m² and median size. Can break the results down by district, location, bedrooms, subtype, finishing or furnishing, with up to 10 groups of at least 5 listings. Groups are sorted by listing count, or by cheapest or most expensive per m². Grouped by location, each group carries its `type`, "compound" or "open neighborhood". Asked for the cheapest compounds, the model otherwise sometimes listed open neighborhoods such as Al Narges
 - `search_listings()` - Individual listings, sorted by best value (furthest below similar listings), cheapest, largest or newest. A listing more than 40% below similar listings carries a `price_warning`: such prices are as often a down payment or a bait price as a bargain
 - `estimate_price()` - Prices a described unit:
   - Matches the place to the best-covered location containing the name, preferring an exact match.
@@ -109,6 +119,7 @@ The docs are in English, so the model passes an English query even for an Arabic
 - Loads the scored listings, the four price models (the same cached loaders as the estimator page) and the doc index once per server.
 - Keeps the conversation in `st.session_state`. Only the last six messages go to the model, which is enough for follow-ups like "And for sale?" and keeps each request small.
 - Shows example questions before the first message, and a "Clear chat" button after it.
+- Shows Arabic messages, the user's and the chatbot's, right to left. Without it, lines that mix in a number or a name come out scrambled.
 - Shows only the answer. Each call, with its arguments, is logged at info level, and the first 2,000 characters of its result at debug level, to `logs/chatbot.log`.
 - If Groq is unreachable or still rate limited, the page says so instead of failing.
 
@@ -137,15 +148,15 @@ Questions tried during development, with the functions the model chose:
 
 ## Limitations
 
-- **Free tier rate limits.** Groq's free tier limits tokens per minute. Each request carries about 2,500 tokens of prompt and schemas, and a question usually takes two requests, so a few questions a minute can hit the limit. The retry absorbs short waits, and longer ones show a message.
+- **Free tier rate limits.** Groq's free tier limits each model per minute and per day: `openai/gpt-oss-120b` allows 100 requests a day. A question usually takes two or three requests, so the 120b answers about 30 to 50 questions a day for the whole app. After that, the smaller 20b takes over; it misses more of the summary's points and words things more loosely. When both are out, the page shows a message. Groq's paid tier lifts these limits.
 - **Loose place matching.** "Fifth" matches "Fifth Square Compound", not "5th Settlement". The prompt asks the model to retry another spelling once, but a place spelled very differently in the data can be missed.
-- **Arabic wording.** The Arabic answers carry the right numbers, but the model sometimes picks a loose term, such as "quarters" for the 10th and 90th percentiles.
+- **Arabic wording.** The Arabic answers carry the right numbers, but the model sometimes picks a loose term, such as "quarters" for the 10th and 90th percentiles, or writes a number as words and digits (١١٧ ألف ٦٠٥).
 - **No memory of the data used.** The history keeps only the text of earlier answers, not the function results, so a follow-up that needs earlier numbers calls the function again.
 - **Model errors.** The model can still misread a result. The data behind each answer is in `logs/chatbot.log` for checking.
 
 ## Configuration
 
-The chatbot reads `GROQ_API_KEY` from `.streamlit/secrets.toml`, through `st.secrets` in the app and `toml` from the terminal. The model id is the `model` argument of `answer()`, `openai/gpt-oss-120b` by default. There is no `config.yaml` section, as the deployed app has no `config.yaml`.
+The chatbot reads `GROQ_API_KEY` from `.streamlit/secrets.toml`, through `st.secrets` in the app and `toml` from the terminal. The model ids are the `models` argument of `answer()`, `openai/gpt-oss-120b` then `openai/gpt-oss-20b` by default. There is no `config.yaml` section, as the deployed app has no `config.yaml`.
 
 ## Running
 
@@ -156,7 +167,8 @@ The chatbot reads `GROQ_API_KEY` from `.streamlit/secrets.toml`, through `st.sec
 
 | Component | File | Key Symbols |
 |---|---|---|
-| Conversation loop | `src/chatbot.py` | `answer()`, `call_llm()`, `run_tool()`, `SYSTEM_PROMPT`, `TOOLS` |
+| Conversation loop | `src/chatbot.py` | `answer()`, `call_llm()`, `run_tool()`, `SYSTEM_PROMPT`, `TOOLS`, `limited_until` |
+| Arabic answers | `src/chatbot.py`, `src/app/pages/chatbot.py` | `is_arabic()`, `arabize_numbers()`, `show_message()` |
 | Market functions | `src/market_tools.py` | `filter_listings()`, `area_summary()`, `summarize_prices()`, `market_stats()`, `search_listings()`, `estimate_price()` |
 | Doc search | `src/doc_search.py` | `load_doc_sections()`, `build_doc_index()`, `search_docs()` |
 | App loading | `src/app/data_loader.py` | `load_scored_listings()`, `load_price_model()`, `load_doc_index()` |
