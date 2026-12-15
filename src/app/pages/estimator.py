@@ -31,7 +31,8 @@ def format_price(price: float, transaction: str, unit: bool = True) -> str:
 st.subheader("Price Estimator")
 st.markdown("See what similar listings ask for a property in Cairo, or check whether a price you were "
             "offered is in line with them. The estimates come from models trained on about 71,000 listings "
-            "from dubizzle.com.eg, one for each of apartments and villas, for sale and for rent.")
+            "from a public Egyptian property listings website, one for each of apartments and villas, "
+            "for sale and for rent.")
 with st.expander("How it works"):
     st.markdown(
         "- **What you get:** the price similar listings ask, and the range where about 8 in 10 of them are priced.\n"

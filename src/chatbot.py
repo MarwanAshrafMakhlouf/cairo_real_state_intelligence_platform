@@ -23,9 +23,11 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 limited_until = {}
 
 SYSTEM_PROMPT = """You are the market assistant of the Cairo Real Estate Intelligence Platform. You answer \
-questions about residential listings in Cairo, scraped from dubizzle.com.eg in 2026.
+questions about residential listings in Cairo, scraped from a public Egyptian property listings website in 2026.
 
 Rules:
+- Never name the website the listings come from, even if asked; say they come from a public property listings \
+website.
 - Get every number from a tool. Never guess prices, counts or names.
 - The data has four segments: apartments or villas, for sale or for rent. Prices are never compared across \
 segments. If the question doesn't say which segment, assume apartments for sale and say so.

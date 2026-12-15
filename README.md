@@ -144,7 +144,7 @@ cairo_real_state_intelligence_platform/
 ## Data Pipeline
 
 ```
- dubizzle.com.eg
+ listings website
        |
        v
  scrape_links.py ----> listing links (CSV)
