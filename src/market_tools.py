@@ -45,7 +45,7 @@ def filter_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
 
 def market_stats(df: pd.DataFrame, property_type: str, sale_or_rent: str, place: str = None,
                  bedrooms: int = None, min_size: float = None, max_size: float = None,
-                 group_by: str = None) -> dict:
+                 group_by: str = None, sort_groups_by: str = "listings") -> dict:
     """
     Summarize asking prices for a segment, optionally broken down by one column.
 
@@ -53,8 +53,9 @@ def market_stats(df: pd.DataFrame, property_type: str, sale_or_rent: str, place:
         df (pd.DataFrame): The scored listings
         property_type, sale_or_rent, place, bedrooms, min_size, max_size: As in filter_listings
         group_by (str): district, location, bedrooms, property_subtype, finishing or furnished
+        sort_groups_by (str): listings (most first), cheapest or most_expensive (by median price per m²)
     Returns:
-        dict: Counts and median prices, with up to 10 groups (largest first) when grouped
+        dict: Counts and median prices, with up to 10 groups when grouped
     """
     listings = filter_listings(df, property_type, sale_or_rent, place, bedrooms, min_size, max_size)
     if listings.empty:
@@ -70,7 +71,9 @@ def market_stats(df: pd.DataFrame, property_type: str, sale_or_rent: str, place:
         "price_75th_percentile": round(listings["price"].quantile(0.75)),
         "median_price_per_m2": round(listings["price_per_m2"].median()),
         "median_size_m2": round(listings["area (m²)"].median()),
-        "share_above_similar_listings": round(listings["above_range"].mean(), 3),
+        # about 10% everywhere by construction; well above that means many listings here ask too much
+        "share_of_listings_priced_above_similar_listings": round(listings["above_range"].mean(), 3),
+        "typical_share_above_similar_listings": 0.1,
     }
     if group_by:
         if group_by not in ["district", "location", "bedrooms", "property_subtype", "finishing", "furnished"]:
@@ -81,7 +84,14 @@ def market_stats(df: pd.DataFrame, property_type: str, sale_or_rent: str, place:
             median_price=("price", "median"),
             median_price_per_m2=("price_per_m2", "median"),
         )
-        groups = groups[groups["listings"] >= 5].sort_values("listings", ascending=False).head(10)
+        groups = groups[groups["listings"] >= 5]
+        if sort_groups_by == "cheapest":
+            groups = groups.sort_values("median_price_per_m2")
+        elif sort_groups_by == "most_expensive":
+            groups = groups.sort_values("median_price_per_m2", ascending=False)
+        else:
+            groups = groups.sort_values("listings", ascending=False)
+        groups = groups.head(10)
         stats["groups"] = groups.round().astype(int).reset_index().astype({group_by: str}).to_dict("records")
     return stats
 
@@ -136,6 +146,8 @@ def search_listings(df: pd.DataFrame, property_type: str, sale_or_rent: str, pla
             "above_similar_listings": bool(listing["above_range"]),
             # far below similar listings is as often a wrong price (a down payment, a bait price) as a bargain
             "below_similar_listings": bool(listing["below_range"]),
+            "price_warning": "Far below similar listings: the price may be a down payment or a bait price, "
+                             "check before trusting it" if listing["price_vs_predicted"] < -40 else None,
             "listing_date": str(listing["listing_date"].date()) if pd.notna(listing["listing_date"]) else None,
         })
     return {"matches": len(listings), "sorted_by": sort_by, "listings": results}
