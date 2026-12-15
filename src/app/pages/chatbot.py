@@ -49,19 +49,13 @@ if question:
             try:
                 # the last few turns are enough context and keep each request within the free rate limit
                 history = [{"role": m["role"], "content": m["content"]} for m in messages[-6:]]
-                reply, calls = answer(question, history, listings, price_models, doc_index,
+                reply, _ = answer(question, history, listings, price_models, doc_index,
                                       st.secrets["GROQ_API_KEY"])
             except requests.RequestException:
-                reply, calls = ("The language model service is busy or unreachable right now. "
-                                "Please try again in a minute."), []
+                reply = ("The language model service is busy or unreachable right now. "
+                         "Please try again in a minute.")
+        # the data behind the answer goes to logs/chatbot.log, not the page
         st.markdown(reply)
-        # show where the numbers came from, so an answer can be checked
-        if calls:
-            with st.expander("Data used for this answer"):
-                for call in calls:
-                    given = {name: value for name, value in call["arguments"].items() if value is not None}
-                    st.markdown(f"**{call['name']}** with `{given}`")
-                    st.json(call["result"], expanded=False)
     messages.append({"role": "user", "content": question})
     messages.append({"role": "assistant", "content": reply})
 
@@ -70,4 +64,4 @@ if messages and st.button("Clear chat"):
     st.rerun()
 
 st.caption("Prices are asking prices from listings scraped in 2026, not sale prices. "
-           "Answers come from an open model on Groq and can be wrong; check the data used.")
+           "Answers come from an open model on Groq and can be wrong.")

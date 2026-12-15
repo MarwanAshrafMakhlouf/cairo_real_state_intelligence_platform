@@ -263,6 +263,8 @@ def answer(question: str, history: list, listings: pd.DataFrame, price_models: d
                 arguments = {}
             result = run_tool(name, arguments, listings, price_models, doc_index)
             logger.info(f"Called {name} with {arguments}")
+            # the page no longer shows the data behind an answer, so the log keeps it for checking
+            logger.debug(f"{name} returned {json.dumps(result, ensure_ascii=False, default=str)[:2000]}")
             calls.append({"name": name, "arguments": arguments, "result": result})
             messages.append({"role": "tool", "tool_call_id": tool_call["id"],
                              "content": json.dumps(result, ensure_ascii=False, default=str)})
