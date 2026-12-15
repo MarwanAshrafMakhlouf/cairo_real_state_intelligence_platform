@@ -5,7 +5,7 @@ import streamlit as st
 
 from src.app.data_loader import load_price_model, load_scored_listings
 from src.explain import explain_listing
-from src.price_range import predict_range
+from src.price_range import predict_district_range, predict_range
 
 
 def category_options(df: pd.DataFrame, column: str) -> list:
@@ -91,8 +91,13 @@ with col_filter:
     st.markdown("**Location**")
     selected_district = st.selectbox("District", segment_df["district"].value_counts().index.tolist())
     district_df = segment_df[segment_df["district"] == selected_district]
-    selected_location = st.selectbox("Compound or neighborhood", district_df["location"].value_counts().index.tolist())
-    location_df = district_df[district_df["location"] == selected_location]
+    # the whole district is the default, for listings that only give it or a district-wide check
+    all_district = f"All of {selected_district}"
+    selected_location = st.selectbox("Compound or neighborhood (optional)",
+                                     [all_district] + district_df["location"].value_counts().index.tolist())
+    whole_district = selected_location == all_district
+    location_df = district_df if whole_district else district_df[district_df["location"] == selected_location]
+    place_name = selected_district if whole_district else selected_location
     area_values = location_df["area"].dropna()
     selected_area = area_values.mode()[0] if not area_values.empty else "unknown"
 
@@ -163,8 +168,21 @@ with col_main:
         st.info(f"You changed the details. Press **{modes[mode][0]}** again to update the result.")
         st.stop()
 
-    row = pd.DataFrame([row])
-    estimate = predict_range(price_model["model"], row, price_model["price_range"], config).iloc[0]
+    if whole_district:
+        # the same unit in every location of the district, weighted by how much each is listed
+        counts = district_df[~district_df["is_price_outlier"]]["location"].value_counts()
+        location_areas = district_df.groupby("location")["area"].agg(
+            lambda areas: areas.mode()[0] if areas.notna().any() else "unknown")
+        rows = pd.DataFrame([{**row, "location": location, "area": location_areas[location]}
+                             for location in counts.index])
+        estimate = predict_district_range(price_model["model"], rows, counts.to_numpy(dtype=float),
+                                          price_model["price_range"], config)
+        by_location = estimate["by_location"][counts.to_numpy() >= 10]
+        # the drivers are explained on the most listed place; location itself is averaged out
+        row = rows.iloc[[0]].reset_index(drop=True)
+    else:
+        row = pd.DataFrame([row])
+        estimate = predict_range(price_model["model"], row, price_model["price_range"], config).iloc[0]
     coverage = price_model["price_range"]["test_coverage"]
 
     # the check leads with its verdict: the range is where 8 in 10 similar listings sit, so a price
@@ -202,7 +220,7 @@ with col_main:
             st.markdown(f"### {estimate['predicted'] / size:,.0f} EGP")
             st.markdown(f"**For {selected_transaction.lower()}**")
     with col3:
-        st.markdown(f"**Listings in {selected_location}**")
+        st.markdown(f"**Listings in {place_name}**")
         st.markdown(f"### {len(location_df):,}")
         st.markdown(f"**For {selected_transaction.lower()}**")
 
@@ -215,12 +233,12 @@ with col_main:
         similar_size = similar_df[similar_df["area (m²)"].between(size * 0.7, size * 1.3)]
         if len(similar_size) >= 10:
             similar_df = similar_size
-            similar_label = f"{selected_location}, {int(size * 0.7)}-{int(size * 1.3)} m²"
+            similar_label = f"{place_name}, {int(size * 0.7)}-{int(size * 1.3)} m²"
         else:
-            similar_label = selected_location
+            similar_label = place_name
 
         if similar_df.empty:
-            st.info(f"No other listings in {selected_location} to compare with.")
+            st.info(f"No other listings in {place_name} to compare with.")
         else:
             similar_df = similar_df.assign(price_per_m2=similar_df["price"] / similar_df["area (m²)"])
             fig = px.histogram(similar_df, x="price_per_m2", nbins=30,
@@ -239,6 +257,8 @@ with col_main:
 
     with drivers_chart:
         effects = explain_listing(price_model["model"], row, reference, config)
+        if whole_district:
+            effects = effects.drop(["location", "area"])
         # effects under half a percent would show as 0%
         effects = effects[effects.abs() >= 0.5].head(8)
         labels = {"area (m²)": "Size", "area": "Area", "level_clean": "Floor", "property_subtype": "Subtype",
@@ -252,8 +272,10 @@ with col_main:
                      color_discrete_map={"raises the price": "green", "lowers the price": "firebrick"},
                      title="What drives this estimate",
                      labels={"effect": "Effect on price per m² (%)", "input": ""})
-        fig.update_layout(yaxis={"categoryorder": "total ascending"},
-                          title_subtitle_text=f"Compared with a typical {selected_type.lower()} for {selected_transaction.lower()}")
+        subtitle = f"Compared with a typical {selected_type.lower()} for {selected_transaction.lower()}"
+        if whole_district:
+            subtitle += f", location averaged over {selected_district}"
+        fig.update_layout(yaxis={"categoryorder": "total ascending"}, title_subtitle_text=subtitle)
         st.plotly_chart(fig, use_container_width=True)
 
     st.subheader("Key Insights")
@@ -271,6 +293,11 @@ with col_main:
             comparison = f"**{abs(difference):.0f}% {'above' if difference > 0 else 'below'}**"
         insights.append(f"Per m², the estimate is {comparison} the median asking price "
                         f"of {len(similar_df):,} listings in {similar_label}.")
+    if whole_district and len(by_location) > 1:
+        insights.append(f"Across {selected_district}, the same unit ranges from about "
+                        f"**{format_price(by_location.min(), selected_transaction)}** in {by_location.idxmin()} "
+                        f"to **{format_price(by_location.max(), selected_transaction)}** in {by_location.idxmax()}. "
+                        f"Choose a compound or neighborhood for a closer estimate.")
     raises = drivers[drivers["effect"] > 0]
     lowers = drivers[drivers["effect"] < 0]
     if not raises.empty:
@@ -281,7 +308,7 @@ with col_main:
         insights.append(f"**{top['input']}** takes away the most: {top['effect']:.0f}% per m².")
     # every listing was scored by a model that never saw it, so this share is a fair one
     above_share = location_df["above_range"].mean()
-    insights.append(f"In {selected_location}, **{above_share:.0%}** of listed {selected_type.lower()}s "
+    insights.append(f"In {place_name}, **{above_share:.0%}** of listed {selected_type.lower()}s "
                     f"are priced above similar listings, against "
                     f"{segment_df['above_range'].mean():.0%} across all {selected_type.lower()}s for {selected_transaction.lower()}.")
     insights.append("Prices on the site are asking prices, so the estimate is what similar listings ask, "

@@ -7,6 +7,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import yaml
+from scipy.stats import norm
 
 from src.evaluation import cross_validate, load_segment
 from src.train import exclude_columns, fit_predict, prepare_features
@@ -33,6 +34,46 @@ def predict_range(model, rows: pd.DataFrame, price_range: dict, config: dict) ->
         "low": predicted * price_range["low_ratio"],
         "high": predicted * price_range["high_ratio"],
     }, index=rows.index)
+
+
+def predict_district_range(model, rows: pd.DataFrame, weights: np.ndarray, price_range: dict,
+                           config: dict) -> dict:
+    """
+    Predict a price and range for a unit anywhere in a district, when no compound or
+    neighborhood is chosen.
+
+    The unit is priced in every location of the district. Around each prediction, asking
+    prices spread as the range ratios say: their logs are close to normal, with the ratios as
+    the 10th and 90th percentiles. Mixing these spreads, weighted by how many listings each
+    location has, gives where similar units across the district are priced. The range is wider
+    than for one location, as it also covers the gap between cheap and expensive places.
+
+    Args:
+        model (Pipeline): The fitted segment model
+        rows (pd.DataFrame): The same unit, one row per location of the district
+        weights (np.ndarray): Listings per location
+        price_range (dict): The segment's range, from fit_range
+        config (dict): The configuration dictionary, with the segment's columns
+    Returns:
+        dict: predicted (the median), low and high prices, and the prediction per location
+    """
+    predicted = np.exp(model.predict(prepare_features(rows, config))) * rows["area (m²)"].to_numpy()
+
+    low, high = np.log(price_range["low_ratio"]), np.log(price_range["high_ratio"])
+    center = (low + high) / 2
+    spread = (high - low) / (norm.ppf(price_range["high_quantile"]) - norm.ppf(price_range["low_quantile"]))
+    # 100 evenly spaced percentiles of each location's spread stand in for its listings
+    ratios = np.exp(center + spread * norm.ppf(np.linspace(0.005, 0.995, 100)))
+    prices = (predicted[:, None] * ratios[None, :]).ravel()
+    price_weights = np.repeat(weights / weights.sum(), len(ratios)) / len(ratios)
+
+    order = np.argsort(prices)
+    # each price sits at the middle of its own weight, so a single location gives back its own range
+    cumulative = np.cumsum(price_weights[order]) - price_weights[order] / 2
+    quantiles = np.interp([price_range["low_quantile"], 0.5, price_range["high_quantile"]],
+                          cumulative, prices[order])
+    return {"predicted": quantiles[1], "low": quantiles[0], "high": quantiles[2],
+            "by_location": pd.Series(predicted, index=rows["location"].to_numpy())}
 
 
 def fit_range(df: pd.DataFrame, segment: str, config: dict) -> dict:
