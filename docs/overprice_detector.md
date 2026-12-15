@@ -44,6 +44,12 @@ flowchart TD
 **Key Functions**:
 - `fit_range()` - Predicts every train listing out-of-fold with the segment's chosen model and parameters, and takes the 10th and 90th percentiles of asking price / predicted price as the range's low and high ratios. Checks the coverage on the test listings and saves the out-of-fold predictions for scoring
 - `predict_range()` - For any listings, the predicted price and the range: predicted × low ratio to predicted × high ratio
+- `predict_district_range()` - For a unit anywhere in a district, when no compound or neighborhood is given:
+  - The unit is priced in every location of the district.
+  - Around each prediction, asking prices spread log-normally, with the range ratios as their 10th and 90th percentiles.
+  - These spreads are mixed, each location weighted by its listing count, and the mixture's 10th, 50th and 90th percentiles become the low, predicted and high prices.
+
+  For a single location it gives back `predict_range()`'s range. For a district, the range also covers the gap between its cheap and expensive places. For a 150 m² apartment for sale in New Cairo, that is 4.7M to 12.9M, against 17.3M to 27.1M in Mivida alone
 
 The range is a ratio of the prediction, so it scales with the price: a listing predicted at 10 million gets a range of about 8.1 to 12.6 million.
 
@@ -86,10 +92,11 @@ The page opens with a short explanation and two buttons, and predicts nothing un
 
 The inputs appear once a mode is chosen. Results show only after the mode's button is pressed. If a detail changes afterwards, the page asks for the button again instead of showing a result for the old details. The mode is set in a button callback, so the details entered stay when switching between the two.
 
-- **Inputs**: district and compound or neighborhood, chosen from the scored listings so the model has seen them; size, bedrooms and bathrooms, starting at the location's median; subtype and finishing; and the other inputs under "More details", starting at the segment's typical listing
+- **Inputs**: district, and optionally a compound or neighborhood, chosen from the scored listings so the model has seen them. "All of {district}" is the default, for listings that only give a district or a district-wide check; size, bedrooms and bathrooms, starting at the location's median; subtype and finishing; and the other inputs under "More details", starting at the segment's typical listing
 - **Estimate**: the predicted price, its range, and the price per m²
 - **Price check**: a price above the range is "above similar listings", below it "below similar listings", otherwise "in line"
 - **Charts**: the asking price per m² of listings in the same location and of a similar size (within 30%, when there are at least 10), with the range and the estimate marked; and the inputs that move the estimate most, from `explain_listing()` in `src/explain.py`
+- **Whole district**: with no compound chosen, the estimate comes from `predict_district_range()`. The drivers chart leaves out location, which is averaged, and is explained on the district's most listed place. Key Insights add the cheapest and most expensive places (with at least 10 listings) for the same unit
 - **Key Insights**: the range, the estimate against the location's median, the strongest drivers, and the share of the location's listings above similar listings
 
 The model files carry their own column lists, so the app needs no `config.yaml`.
@@ -100,7 +107,7 @@ The model files carry their own column lists, so the app needs no `config.yaml`.
 2. `price_range.py` refits that candidate on each set of four folds to predict the fifth, measures the range, checks it on test, and saves the range and the out-of-fold predictions.
 3. `overprice.py` combines the out-of-fold predictions with final-model predictions for the test listings and price outliers, flags each listing, and writes `scored_listings.parquet`.
 4. `upload.py` sends the models, ranges, typical listings and scored listings to Hugging Face.
-5. The estimator page downloads them once (cached), predicts the user's unit with `predict_range()`, and compares the asking price with the range.
+5. The estimator page downloads them once (cached), predicts the user's unit with `predict_range()` (or `predict_district_range()` for a whole district), and compares the asking price with the range.
 
 ## Results
 
@@ -154,7 +161,7 @@ From the repository root, after training the four models:
 
 | Component | File | Key Symbols |
 |---|---|---|
-| Range | `src/price_range.py` | `fit_range()`, `predict_range()` |
+| Range | `src/price_range.py` | `fit_range()`, `predict_range()`, `predict_district_range()` |
 | Scoring | `src/overprice.py` | `score_segment()`, `save_scored()`, `main()` |
 | Out-of-fold predictions | `src/evaluation.py` | `cross_validate()` |
 | Model refits | `src/train.py` | `fit_predict()`, `exclude_columns()` |

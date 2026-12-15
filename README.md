@@ -65,7 +65,7 @@ Ten market questions, each answered with a chart and key insights: best value lo
 
 ### Price Estimator
 Two choices after a short explanation:
-- **Estimate a price:** describe a unit (location, size, rooms, finishing and other details) and get the price similar listings ask, the range where about 80% of them are priced, and the inputs that move the estimate most.
+- **Estimate a price:** describe a unit (district, optionally the compound, size, rooms, finishing and other details) and get the price similar listings ask, the range where about 80% of them are priced, and the inputs that move the estimate most.
 - **Check a price:** describe the unit and enter a price, to see whether it is above, in line with, or below similar listings.
 
 ### Market Chatbot
